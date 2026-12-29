@@ -77,7 +77,7 @@ in your deployment directory.
 services:
   icarus:
     platform: linux/amd64
-    image: ${ICARUS_IMAGE:-ghcr.io/dukevenator/icarus-server-manager-tool:latest}
+    image: ${ICARUS_IMAGE:-ghcr.io/andriffx/icarus-server-manager:latest}
     init: true
     restart: unless-stopped
     stop_signal: SIGINT
