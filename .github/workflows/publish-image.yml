@@ -38,10 +38,10 @@ jobs:
         run: |
           image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$image:sha-$GITHUB_SHA"
+          docker push --platform linux/amd64 "$image:sha-$GITHUB_SHA"
 
           main_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
           if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
             docker tag "$image:sha-$GITHUB_SHA" "$image:latest"
-            docker push "$image:latest"
+            docker push --platform linux/amd64 "$image:latest"
           fi
