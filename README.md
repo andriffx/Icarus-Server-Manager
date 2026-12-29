@@ -68,6 +68,75 @@ The two apps don't depend on each other. Use one, the other, or both.
 The first install pulls a few gigabytes through SteamCMD. The window stays usable while it runs,
 and it refuses to start the server until the install actually produced a server executable.
 
+## Dedicated server on Linux with Docker Compose
+
+On an x86-64 Linux host, download [compose.yaml](compose.yaml) or save the following as `compose.yaml`
+in your deployment directory.
+
+```yaml
+services:
+  icarus:
+    platform: linux/amd64
+    image: ${ICARUS_IMAGE:-ghcr.io/dukevenator/icarus-server-manager-tool:latest}
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    environment:
+      ICARUS_SERVER_NAME: ${ICARUS_SERVER_NAME:-Icarus Dedicated Server}
+      ICARUS_GAME_PORT: ${ICARUS_GAME_PORT:-17777}
+      ICARUS_QUERY_PORT: ${ICARUS_QUERY_PORT:-27015}
+      ICARUS_UID: ${ICARUS_UID:-1000}
+      ICARUS_GID: ${ICARUS_GID:-1000}
+    ports:
+      - "${ICARUS_GAME_PORT:-17777}:${ICARUS_GAME_PORT:-17777}/udp"
+      - "${ICARUS_QUERY_PORT:-27015}:${ICARUS_QUERY_PORT:-27015}/udp"
+    volumes:
+      - ./icarus-data:/data
+      - runtime:/home/icarus
+
+volumes:
+  runtime:
+```
+
+From that directory, start the server and follow its logs.
+
+```bash
+docker compose up -d
+docker compose logs -f icarus
+```
+
+Compose pulls the AMD64 image from GitHub Container Registry. SteamCMD downloads Icarus on first
+start and checks for game updates on subsequent starts. Wait for the game server to finish starting
+before connecting. Allow UDP ports `17777` and `27015` at the host firewall or router if players
+connect from outside the local network.
+
+The `publish-image` workflow builds on pushes to `main` and publishes to
+`ghcr.io/<owner>/<repository>` in lowercase with `latest` and `sha-<commit>` tags. For a fork, copy
+[.env.example](.env.example) to `.env` and set `ICARUS_IMAGE` to the image published by your fork. A new GHCR package
+starts private. Set its visibility to public under **Packages → Package settings** for anonymous pulls.
+To use a private package, authenticate on the server before pulling. See the [GitHub Container Registry guide](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+To deploy a newer image, run `docker compose pull` followed by `docker compose up -d` from the same
+directory so the deployment reuses its existing data and volumes.
+
+| Change | Where | Apply |
+| --- | --- | --- |
+| Server name and UDP ports | Copy `.env.example` to `.env` and edit it | `docker compose up -d` |
+| Join password, admin password, player limit, prospect and other game settings | `icarus-data/Saved/Config/WindowsServer/ServerSettings.ini` | `docker compose restart icarus` |
+
+The first start creates `ServerSettings.ini` with a random `AdminPassword` and an empty
+`JoinPassword`. Set a join password if you want a private server. Keep `AdminPassword` set. Later
+starts keep the existing INI. World saves and logs are under `icarus-data/Saved/`, so back up
+`icarus-data/` before replacing the server or editing a world. The Docker volume `runtime` stores
+the downloaded binaries, SteamCMD and Wine state.
+
+On Linux, the setup uses UID and GID `1000` by default. If your non-root account has different IDs,
+set `ICARUS_UID` and `ICARUS_GID` in `.env` to the outputs of `id -u` and `id -g` before the first
+`docker compose up -d`. You can stop the server with `docker compose stop icarus`.
+
+See the [Icarus server settings reference](https://github.com/RocketWerkz/IcarusDedicatedServer/wiki/Server-Config-%26-Launch-Parameters) for other INI options.
+
 ---
 
 ## Prospect Editor quick start

@@ -38,3 +38,7 @@ SufferingResort.decoded.json
 # Local tooling and scratch output
 .dotnet-home/
 /artifacts/
+
+# Local dedicated server deployment data and settings
+/.env
+/icarus-data/

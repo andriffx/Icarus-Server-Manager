@@ -1,0 +1,23 @@
+services:
+  icarus:
+    platform: linux/amd64
+    image: ${ICARUS_IMAGE:-ghcr.io/dukevenator/icarus-server-manager-tool:latest}
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 60s
+    environment:
+      ICARUS_SERVER_NAME: ${ICARUS_SERVER_NAME:-Icarus Dedicated Server}
+      ICARUS_GAME_PORT: ${ICARUS_GAME_PORT:-17777}
+      ICARUS_QUERY_PORT: ${ICARUS_QUERY_PORT:-27015}
+      ICARUS_UID: ${ICARUS_UID:-1000}
+      ICARUS_GID: ${ICARUS_GID:-1000}
+    ports:
+      - "${ICARUS_GAME_PORT:-17777}:${ICARUS_GAME_PORT:-17777}/udp"
+      - "${ICARUS_QUERY_PORT:-27015}:${ICARUS_QUERY_PORT:-27015}/udp"
+    volumes:
+      - ./icarus-data:/data
+      - runtime:/home/icarus
+
+volumes:
+  runtime:
