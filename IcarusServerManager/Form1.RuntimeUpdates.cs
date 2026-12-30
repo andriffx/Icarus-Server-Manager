@@ -75,7 +75,7 @@ public partial class Form1 : Form
             // Policy evaluation must not race a start/stop/restart or an install: a crash flag that
             // is still set while a replacement is being prepared would otherwise burn the retry
             // budget on every timer tick.
-            if (_lifecycleDepth > 0 || _startInProgress || _installInProgress || _isClosing)
+            if (_lifecycleDepth > 0 || _startInProgress || _installInProgress || _isClosing || _serverExitUnconfirmed)
             {
                 return;
             }
@@ -88,7 +88,7 @@ public partial class Form1 : Form
                 DateTime.Now,
                 crashed: crashDetected,
                 memoryMb: sample.MemoryMb,
-                maybeEmptyFromLogs: possibleServerEmpty);
+                maybeEmptyFromLogs: playerTracker.OnlineCount == 0);
 
             if (decision.ShouldWarn)
             {
@@ -152,75 +152,94 @@ public partial class Form1 : Form
         UpdateMetricsChart();
     }
 
-    private void UpdateOnlinePlayersPanel()
+    private void RefreshLivePlayers()
     {
-        if (_onlinePlayersList == null)
-        {
-            return;
-        }
-
-        _onlinePlayersList.Items.Clear();
-        var prospectsDir = TryResolveProspectsDirectorySilent();
-        var lastName = GetString("LastProspectName", string.Empty).Trim();
-        if (string.IsNullOrEmpty(prospectsDir) || string.IsNullOrEmpty(lastName))
-        {
-            _onlinePlayersList.Items.Add("(Set install location and Last Prospect Name.)");
-            return;
-        }
-
-        var fullPath = Path.Combine(prospectsDir, lastName + ".json");
-        if (!File.Exists(fullPath))
-        {
-            _onlinePlayersList.Items.Add($"(No file: {lastName}.json)");
-            return;
-        }
-
-        var mtime = File.GetLastWriteTimeUtc(fullPath);
-        var cacheKey = $"{fullPath}|{mtime.Ticks}";
-        if (_prospectPlayersCacheKey != cacheKey || (DateTime.UtcNow - _prospectPlayersCacheUtc).TotalSeconds > 8)
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired)
         {
             try
             {
-                _prospectPlayersCache = ProspectSummaryReader.Read(fullPath);
-                _prospectPlayersCacheKey = cacheKey;
-                _prospectPlayersCacheUtc = DateTime.UtcNow;
+                BeginInvoke(RefreshLivePlayers);
             }
-            catch
+            catch (InvalidOperationException)
             {
-                _prospectPlayersCache = null;
+                // Handle destroyed while a final output line was being processed.
             }
-        }
-
-        var summary = _prospectPlayersCache;
-        if (summary == null)
-        {
-            _onlinePlayersList.Items.Add("(Could not read prospect header.)");
             return;
         }
 
-        var fromJson = summary.Members.Where(m => m.IsCurrentlyPlaying)
-            .Select(m => $"{m.CharacterName} ({m.AccountName})  {m.UserId}")
-            .ToList();
-        foreach (var line in fromJson)
+        var online = playerTracker.Online;
+        // Avoid rebuilding up to 500 rows while the player tab is hidden.
+        if (_playersView is { Visible: true })
         {
-            _onlinePlayersList.Items.Add("Save: " + line);
+            _playersView.Render(online, playerTracker.History, currentServerSettings.MaxPlayers, serverStarted);
         }
+        RenderStatsPlayers(online);
+    }
 
-        foreach (var hint in playerTracker.HintNames.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+    private void RenderStatsPlayers(IReadOnlyList<PlayerSession> online)
+    {
+        if (_onlinePlayersList == null) return;
+
+        _onlinePlayersList.BeginUpdate();
+        try
         {
-            if (fromJson.Any(j => j.Contains(hint, StringComparison.OrdinalIgnoreCase)))
+            var items = _onlinePlayersList.Items;
+            items.Clear();
+            foreach (var player in online)
             {
-                continue;
+                items.Add($"Live: {player.Name}  {player.UserId}".TrimEnd());
             }
 
-            _onlinePlayersList.Items.Add("Output: " + hint);
-        }
+            if (online.Count == 0)
+            {
+                items.Add(serverStarted ? "No live joins detected." : "Server offline.");
+            }
 
-        if (_onlinePlayersList.Items.Count == 0)
+            if (_prospectPlayersCache != null)
+            {
+                foreach (var member in _prospectPlayersCache.Members.Where(m => m.IsCurrentlyPlaying))
+                {
+                    items.Add($"Save snapshot: {member.CharacterName} ({member.AccountName})  {member.UserId}");
+                }
+            }
+        }
+        finally
         {
-            _onlinePlayersList.Items.Add("(Nobody flagged IsCurrentlyPlaying; no join hints in log.)");
+            _onlinePlayersList.EndUpdate();
         }
     }
+
+    private void UpdateOnlinePlayersPanel()
+    {
+        // The optional save snapshot never decides whether a player is currently connected.
+        try
+        {
+            var path = TryGetLastProspectJsonPath();
+            if (path == null || !File.Exists(path))
+            {
+                _prospectPlayersCache = null;
+            }
+            else
+            {
+                var key = $"{path}|{File.GetLastWriteTimeUtc(path).Ticks}";
+                if (_prospectPlayersCache == null || _prospectPlayersCacheKey != key ||
+                    (DateTime.UtcNow - _prospectPlayersCacheUtc).TotalSeconds > 8)
+                {
+                    _prospectPlayersCache = ProspectSummaryReader.Read(path);
+                    _prospectPlayersCacheKey = key;
+                    _prospectPlayersCacheUtc = DateTime.UtcNow;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            _prospectPlayersCache = null;
+        }
+
+        RenderStatsPlayers(playerTracker.Online);
+    }
+
 
     private void UpdateMetricsChart()
     {
@@ -240,7 +259,7 @@ public partial class Form1 : Form
     /// </summary>
     private void CheckScheduledRestart()
     {
-        if (_isClosing)
+        if (_isClosing || _serverExitUnconfirmed)
         {
             return;
         }
@@ -311,44 +330,51 @@ public partial class Form1 : Form
         await CheckForManagerUpdateAsync(userInitiated: false).ConfigureAwait(true);
     }
 
+    private bool ManagerUpdateBlocked =>
+        _isClosing || IsDisposed || Disposing || LifecycleOperationInProgress || restartInProgress ||
+        _installerExitUnconfirmed || serverStarted || _serverExitUnconfirmed ||
+        (serverProc is { } proc && !SafeProcessHasExited(proc));
+
     private async Task CheckForManagerUpdateAsync(bool userInitiated)
     {
-        if (_managerUpdateCheckInProgress)
+        if (_managerUpdateRequest != null || (!userInitiated && !managerOptions.ManagerUpdateCheckEnabled))
         {
             return;
         }
 
-        _managerUpdateCheckInProgress = true;
+        if (ManagerUpdateBlocked)
+        {
+            if (userInitiated && !_isClosing && !IsDisposed)
+            {
+                MessageBox.Show(this, "Stop the game server and wait for any server operation to finish before checking for updates.",
+                    "Manager updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            return;
+        }
+
+        using var request = new CancellationTokenSource();
+        _managerUpdateRequest = request;
         _lastManagerUpdateCheckUtc = DateTime.UtcNow;
         try
         {
-            var rel = await managerUpdateService.GetLatestReleaseAsync(managerOptions.ManagerUpdateIncludePrerelease, CancellationToken.None)
+            var rel = await managerUpdateService.GetLatestReleaseAsync(managerOptions.ManagerUpdateIncludePrerelease, request.Token)
                 .ConfigureAwait(true);
+            if (request.IsCancellationRequested || ManagerUpdateBlocked ||
+                (!userInitiated && !managerOptions.ManagerUpdateCheckEnabled)) return;
+
             if (rel == null)
             {
                 if (userInitiated)
                 {
-                    MessageBox.Show(this, "Could not fetch release information right now.", "Manager updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(this, $"No compatible Windows x64 manager release is available on {ManagerUpdateService.Repository}.",
+                        "Manager updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
 
                 return;
             }
 
             var current = GetCurrentManagerVersion();
-            if (!ManagerUpdateService.TryParseTagVersion(rel.TagName, out var rawLatest))
-            {
-                if (userInitiated)
-                {
-                    MessageBox.Show(this, $"Latest release tag is {rel.TagName}.", "Manager updates", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                }
-
-                return;
-            }
-
-            // Same normalization as <see cref="GetCurrentManagerVersion"/> so tag vs assembly compares reliably.
-            var latest = new Version(rawLatest.Major, rawLatest.Minor, Math.Max(0, rawLatest.Build), 0);
-
-            if (latest <= current)
+            if (rel.Version <= current)
             {
                 if (userInitiated)
                 {
@@ -374,7 +400,7 @@ public partial class Form1 : Form
             {
                 var prompt = MessageBox.Show(
                     this,
-                    $"A newer manager release is available.\n\nCurrent version: v{current}\nLatest: {rel.TagName}\n\nDownload, install, and restart now?",
+                    $"A newer manager release is available on {ManagerUpdateService.Repository}.\n\nCurrent version: v{current}\nLatest: {rel.TagName}\n\nDownload, install, and restart now?",
                     "Manager update available",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Information,
@@ -385,7 +411,11 @@ public partial class Form1 : Form
                 }
             }
 
-            await DownloadAndInstallManagerUpdateAsync(rel).ConfigureAwait(true);
+            await DownloadAndInstallManagerUpdateAsync(rel, userInitiated, request.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
+            // Server startup, installation or closing takes priority over an update.
         }
         catch (Exception ex)
         {
@@ -397,7 +427,7 @@ public partial class Form1 : Form
         }
         finally
         {
-            _managerUpdateCheckInProgress = false;
+            _managerUpdateRequest = null;
         }
     }
 
@@ -406,10 +436,10 @@ public partial class Form1 : Form
         var v = typeof(Form1).Assembly.GetName().Version;
         if (v == null)
         {
-            return new Version(0, 0, 0, 0);
+            return new Version(0, 0, 0);
         }
 
-        return new Version(v.Major, v.Minor, Math.Max(0, v.Build), 0);
+        return new Version(v.Major, v.Minor, Math.Max(0, v.Build));
     }
 
     /// <summary>Keeps footer text aligned with <see cref="GetCurrentManagerVersion"/> (same source as update checks).</summary>
@@ -419,18 +449,12 @@ public partial class Form1 : Form
         copyrightLabel.Text = $"v{v.Major}.{v.Minor}.{v.Build} | Icarus Server Manager";
     }
 
-    private async Task DownloadAndInstallManagerUpdateAsync(ManagerReleaseInfo release)
+    private async Task DownloadAndInstallManagerUpdateAsync(ManagerReleaseInfo release, bool userInitiated, CancellationToken ct)
     {
-        if (LifecycleOperationInProgress || restartInProgress)
-        {
-            MessageBox.Show(
-                this,
-                "A server start, stop, or restart is still in progress. Try the manager update again when the server operation has finished.",
-                "Manager updates",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
-            return;
-        }
+        // Prompts and HTTP calls yield to the UI. Recheck before downloading and installing.
+        bool Blocked() => ct.IsCancellationRequested || ManagerUpdateBlocked ||
+            (!userInitiated && !managerOptions.ManagerUpdateCheckEnabled);
+        if (Blocked()) return;
 
         var updaterExe = Path.Combine(AppContext.BaseDirectory, "ManagerUpdater.exe");
         if (!File.Exists(updaterExe))
@@ -453,7 +477,8 @@ public partial class Form1 : Form
         Directory.CreateDirectory(tempRoot);
         Directory.CreateDirectory(extractDir);
 
-        await managerUpdateService.DownloadAssetAsync(release.DownloadUrl, zipPath, CancellationToken.None).ConfigureAwait(true);
+        await managerUpdateService.DownloadAssetAsync(release, zipPath, ct).ConfigureAwait(true);
+        if (Blocked()) return;
         ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
 
         var extractedExe = Directory.GetFiles(extractDir, ManagerMainExeName, SearchOption.AllDirectories).FirstOrDefault();
@@ -463,8 +488,12 @@ public partial class Form1 : Form
         }
 
         var extractedRoot = Path.GetDirectoryName(extractedExe)!;
-        var currentExe = Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, ManagerMainExeName);
-        var currentDir = Path.GetDirectoryName(currentExe) ?? AppContext.BaseDirectory;
+        var assembly = System.Reflection.AssemblyName.GetAssemblyName(Path.Combine(extractedRoot, "IcarusServerManager.dll"));
+        if (assembly.Name != "IcarusServerManager" || assembly.Version?.ToString(3) != release.Version.ToString())
+        {
+            throw new InvalidDataException("The downloaded manager version does not match the release tag.");
+        }
+        var currentDir = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         var currentProcId = Environment.ProcessId;
 
         var args = new[]
@@ -475,19 +504,7 @@ public partial class Form1 : Form
             "--exe", ManagerMainExeName
         };
 
-        // The download yielded to the UI thread; a start/stop/restart may have begun meanwhile.
-        // Launching the updater now would fight the lifecycle (and the refused close would leave
-        // the updater waiting on a manager that never exits).
-        if (LifecycleOperationInProgress || restartInProgress || _isClosing)
-        {
-            MessageBox.Show(
-                this,
-                "A server operation started while the manager update was downloading. Nothing was installed; try the update again after the operation finishes.",
-                "Manager updates",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
-            return;
-        }
+        if (Blocked()) return;
 
         Process.Start(new ProcessStartInfo
         {
@@ -524,6 +541,7 @@ public partial class Form1 : Form
     private void ApplyTheme()
     {
         themeManager.ApplyTheme(this, managerOptions.Theme);
+        _playersView?.ApplyPalette(managerOptions.Theme.Equals("Dark", StringComparison.OrdinalIgnoreCase));
         ApplyChartTheme();
         if (serverStarted)
         {
@@ -944,6 +962,7 @@ public partial class Form1 : Form
         }
 
         var expectedExe = GetExpectedServerExecutablePath(installDir);
+        _managerUpdateRequest?.Cancel();
         _installInProgress = true;
         installServerButton.Enabled = false;
         try

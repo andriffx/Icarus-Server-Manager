@@ -12,8 +12,15 @@ internal static class WindowsConsoleShutdown
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool FreeConsole();
 
+    // A WinExe normally has no console. When hosted by dotnet.exe it can inherit one.
+    // Detach before launch so the server cannot inherit the caller's terminal.
+    public static void DetachBeforeLaunch() => _ = FreeConsole();
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AttachConsole(uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint GetConsoleProcessList([Out] uint[] processList, uint count);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetConsoleCtrlHandler(ConsoleCtrlDelegate? handler, bool add);
@@ -27,42 +34,57 @@ internal static class WindowsConsoleShutdown
     private static bool IgnoreCtrl(uint _) => true;
 
     /// <summary>Returns false if the API calls failed (caller may try other shutdown paths).</summary>
-    public static bool TrySendCtrlC(int processId)
+    public static bool TrySendCtrlC(int processId, Logger logger)
     {
+        bool Failed(string operation)
+        {
+            var code = Marshal.GetLastWin32Error();
+            logger.Warn($"Ctrl+C failed for PID {processId} at {operation} (Win32 {code}): {new System.ComponentModel.Win32Exception(code).Message}");
+            return false;
+        }
+
         var ignore = new ConsoleCtrlDelegate(IgnoreCtrl);
         var attached = false;
         var handlerInstalled = false;
 
         try
         {
-            _ = FreeConsole();
-
             if (!AttachConsole((uint)processId))
             {
-                return false;
+                return Failed(nameof(AttachConsole));
             }
 
             attached = true;
 
+            // CTRL_C_EVENT broadcasts to every attached process. Never signal a shared terminal.
+            var members = new uint[2];
+            var count = GetConsoleProcessList(members, (uint)members.Length);
+            if (count == 0)
+            {
+                return Failed(nameof(GetConsoleProcessList));
+            }
+
+            if (count != 2 || !members.Contains((uint)processId) || !members.Contains((uint)Environment.ProcessId))
+            {
+                logger.Warn($"Skipped Ctrl+C for PID {processId}: the console is not private to this server.");
+                return false;
+            }
+
             if (!SetConsoleCtrlHandler(ignore, true))
             {
-                return false;
+                return Failed(nameof(SetConsoleCtrlHandler));
             }
 
             handlerInstalled = true;
 
             if (!GenerateConsoleCtrlEvent(CtrlCEvent, 0))
             {
-                return false;
+                return Failed(nameof(GenerateConsoleCtrlEvent));
             }
 
             // Let the target process run its Ctrl handler before we detach.
             Thread.Sleep(300);
             return true;
-        }
-        catch
-        {
-            return false;
         }
         finally
         {

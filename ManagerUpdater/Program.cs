@@ -16,9 +16,10 @@ internal static class Program
                 return 2;
             }
 
-            if (map.TryGetValue("pid", out var pidRaw) && int.TryParse(pidRaw, out var pid))
+            if (!map.TryGetValue("pid", out var pidRaw) || !int.TryParse(pidRaw, out var pid) ||
+                pid <= 0 || !WaitForProcessExit(pid, TimeSpan.FromMinutes(2)))
             {
-                WaitForProcessExit(pid, TimeSpan.FromMinutes(2));
+                return 5;
             }
 
             if (!Directory.Exists(sourceDir))
@@ -66,16 +67,17 @@ internal static class Program
         return map;
     }
 
-    private static void WaitForProcessExit(int pid, TimeSpan timeout)
+    private static bool WaitForProcessExit(int pid, TimeSpan timeout)
     {
         try
         {
             using var p = Process.GetProcessById(pid);
-            p.WaitForExit((int)timeout.TotalMilliseconds);
+            return p.WaitForExit((int)timeout.TotalMilliseconds);
         }
-        catch
+        catch (ArgumentException)
         {
-            // best-effort
+            // The manager already exited before the updater opened its handle.
+            return true;
         }
     }
 

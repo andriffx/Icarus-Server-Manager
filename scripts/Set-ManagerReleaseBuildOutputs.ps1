@@ -1,46 +1,31 @@
-<#
-.SYNOPSIS
-  Writes GitHub Actions step outputs so dotnet build/publish can embed the same version as the pushed manager tag.
-
-.DESCRIPTION
-  For refs like manager-v2.0.4 or v2.0.4, sets apply=true and semver/assembly_version/informational for -p: overrides.
-  For workflow_dispatch or non-matching refs, sets apply=false (use IcarusServerManager.csproj defaults).
-#>
+# Resolve the version once for both GitHub Actions jobs. Branch names never act as tags.
 param(
-    [Parameter(Mandatory = $true)]
-    [string] $RefName,
-
-    [Parameter(Mandatory = $true)]
-    [string] $Sha,
-
+    [string] $RefName = $env:GITHUB_REF_NAME,
+    [ValidateSet('branch', 'tag')]
+    [string] $RefType = $env:GITHUB_REF_TYPE,
     [string] $OutputFile = $env:GITHUB_OUTPUT
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($OutputFile)) { throw 'GITHUB_OUTPUT is not set.' }
 
-if ([string]::IsNullOrWhiteSpace($OutputFile)) {
-    throw 'GITHUB_OUTPUT is not set. This script is intended for GitHub Actions.'
-}
-
-$sem = $null
-if ($RefName -match '^manager-v(\d+\.\d+\.\d+)$') {
-    $sem = $Matches[1]
-}
-elseif ($RefName -match '^v(\d+\.\d+\.\d+)$') {
-    $sem = $Matches[1]
-}
-
-$utf8 = [System.Text.UTF8Encoding]::new($false)
-if ($sem) {
-    $asm = "$sem.0"
-    $info = "$sem+$Sha"
-    [System.IO.File]::AppendAllText($OutputFile, "apply=true`n", $utf8)
-    [System.IO.File]::AppendAllText($OutputFile, "semver=$sem`n", $utf8)
-    [System.IO.File]::AppendAllText($OutputFile, "assembly_version=$asm`n", $utf8)
-    [System.IO.File]::AppendAllText($OutputFile, "informational=$info`n", $utf8)
-    Write-Host "Manager release build: embedding version $sem from tag '$RefName'."
+if ($RefType -eq 'tag') {
+    if ($RefName -cnotmatch '^(?:manager-)?v([0-9]+\.[0-9]+\.[0-9]+)$') {
+        throw "Expected manager-vX.Y.Z or vX.Y.Z, got '$RefName'."
+    }
+    $version = $Matches[1]
+    $tag = $RefName
 }
 else {
-    [System.IO.File]::AppendAllText($OutputFile, "apply=false`n", $utf8)
-    Write-Host "Manager release build: no tag version override for ref '$RefName' (using csproj defaults)."
+    $props = [xml](Get-Content -Raw (Join-Path $PSScriptRoot '../Directory.Build.props'))
+    $version = $props.SelectSingleNode('/Project/PropertyGroup/ManagerVersion').InnerText
+    $tag = "manager-v$version"
 }
+
+if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or ([version]$version).ToString() -ne $version) {
+    throw "Invalid manager version '$version'."
+}
+
+"semver=$version", "package=IcarusServerManager-$tag-win-x64" |
+    Add-Content -LiteralPath $OutputFile -Encoding utf8
+Write-Host "Building Icarus Server Manager $version ($RefType '$RefName')."

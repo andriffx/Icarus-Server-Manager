@@ -56,6 +56,7 @@ public partial class Form1 : Form
         }
 
         using var lifecycle = EnterLifecycle();
+        _managerUpdateRequest?.Cancel();
         _startInProgress = true;
         try
         {
@@ -69,6 +70,10 @@ public partial class Form1 : Form
 
             SaveManagerOptionsFromUi(false);
             SaveUiToIni(false);
+            if (!currentServerSettings.SaveGameOnExit)
+            {
+                logger.Warn("Save Game On Exit is disabled. Recent progress may be lost even after a normal shutdown.");
+            }
             logger.Info("Starting game server...");
             var exe = GetExpectedServerExecutablePath();
             if (!File.Exists(exe))
@@ -90,16 +95,23 @@ public partial class Form1 : Form
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 RedirectStandardInput = true,
-                CreateNoWindow = true
+                // Keep a hidden, private console for Ctrl+C and redirect the log streams.
+                CreateNoWindow = !managerOptions.GracefulShutdownTryCtrlC,
+                WindowStyle = ProcessWindowStyle.Hidden
             };
 
             var proc = new Process { StartInfo = procStartInfo, EnableRaisingEvents = true };
             proc.OutputDataReceived += HandleExeOutput;
             proc.ErrorDataReceived += HandleExeOutput;
-            proc.Exited += (_, _) => OnServerExited();
+            proc.Exited += (_, _) => OnServerExited(proc);
 
             try
             {
+                if (managerOptions.GracefulShutdownTryCtrlC)
+                {
+                    WindowsConsoleShutdown.DetachBeforeLaunch();
+                }
+
                 proc.Start();
             }
             catch (Exception ex)
@@ -113,8 +125,6 @@ public partial class Form1 : Form
             // Own the handle only after a real process exists; a handle that never started must not
             // block a later start (its exit state is unreadable, not confirmed).
             serverProc = proc;
-            proc.BeginOutputReadLine();
-            proc.BeginErrorReadLine();
             playerTracker.Clear();
             startTime = DateTime.Now;
             serverStarted = true;
@@ -122,6 +132,9 @@ public partial class Form1 : Form
             crashDetected = false;
             _serverExitUnconfirmed = false;
             _lastStartUtc = DateTime.UtcNow;
+            RefreshLivePlayers();
+            proc.BeginOutputReadLine();
+            proc.BeginErrorReadLine();
             UpdateStatus("Starting...");
             startServerButton.BackColor = Color.Green;
             ChangeStartButton("Stop Server");
@@ -214,6 +227,7 @@ public partial class Form1 : Form
     /// <summary>Single place that renders the "no server process" state so every exit path matches.</summary>
     private void ApplyIdleLifecycleUi()
     {
+        RefreshLivePlayers();
         UpdateStatus("Idle");
         startServerButton.BackColor = Color.Maroon;
         ChangeStartButton("Start Server");
@@ -249,55 +263,47 @@ public partial class Form1 : Form
         }
     }
 
-    private void OnServerExited()
+    private void OnServerExited(Process proc)
     {
-        var wasRunning = serverStarted;
-        serverStarted = false;
-        _serverExitUnconfirmed = false;
-        _serverReadyAnnounced = 0;
-        playerTracker.Clear();
-
-        void applyExitUi()
-        {
-            if (IsDisposed || Disposing || serverStarted)
-            {
-                // A replacement already owns the UI; do not overwrite its state with Idle.
-                return;
-            }
-
-            try
-            {
-                ApplyIdleLifecycleUi();
-            }
-            catch (ObjectDisposedException)
-            {
-                // Form or child controls disposed while applying exit UI.
-            }
-        }
-
-        try
-        {
-            if (IsDisposed || Disposing)
-            {
-                return;
-            }
-
-            if (IsHandleCreated && InvokeRequired)
-            {
-                BeginInvoke(applyExitUi);
-            }
-            else
-            {
-                applyExitUi();
-            }
-        }
-        catch (ObjectDisposedException)
+        // A queued exit from a previous run must never reset a replacement server.
+        if (IsDisposed || Disposing || !IsHandleCreated)
         {
             return;
         }
-        catch (InvalidOperationException)
+
+        if (InvokeRequired)
         {
-            // Handle destroyed; cannot marshal to UI thread.
+            try
+            {
+                BeginInvoke(() => OnServerExited(proc));
+            }
+            catch (InvalidOperationException)
+            {
+                // Handle destroyed during close.
+            }
+            return;
+        }
+
+        if (!ReferenceEquals(serverProc, proc))
+        {
+            return;
+        }
+
+        var wasRunning = serverStarted;
+        var wasPendingStop = _serverExitUnconfirmed;
+        lock (_serverProcDisposeLock)
+        {
+            serverStarted = false;
+            playerTracker.Clear();
+        }
+        _serverExitUnconfirmed = false;
+        _serverReadyAnnounced = 0;
+        ApplyIdleLifecycleUi();
+
+        if (wasPendingStop)
+        {
+            _lastStopUtc = DateTime.UtcNow;
+            logger.Info("Server exited after the shutdown wait expired.");
             return;
         }
 
@@ -314,25 +320,18 @@ public partial class Form1 : Form
         }
     }
 
-    private async Task StopProcessAsync(bool isRestartOperation = false)
+    private async Task<bool> StopProcessAsync(bool isRestartOperation = false)
     {
-        if (!serverStarted || serverProc == null)
+        if (serverProc == null)
         {
-            return;
+            return true;
         }
 
-        if (!isRestartOperation && _restartGuardDepth > 0)
+        if (!isRestartOperation && (_restartGuardDepth > 0 || _installInProgress || _lifecycleDepth > 0))
         {
-            logger.Warn("Stop ignored: another stop or restart is already in progress.");
+            logger.Warn("Stop ignored: another server operation is in progress.");
             UpdateStatus("Stop ignored — another server operation is in progress");
-            return;
-        }
-
-        if (_installInProgress && !isRestartOperation)
-        {
-            logger.Warn("Stop ignored: an install/update is in progress.");
-            UpdateStatus("Stop ignored — install in progress");
-            return;
+            return false;
         }
 
         using var lifecycle = EnterLifecycle();
@@ -345,39 +344,21 @@ public partial class Form1 : Form
         {
             logger.Info("Stopping server...");
             var waitSeconds = Math.Clamp(managerOptions.GracefulShutdownWaitSeconds, 10, 900);
-            var exitedGracefully = await RequestGracefulShutdownAsync(
-                    proc,
-                    TimeSpan.FromSeconds(waitSeconds),
-                    managerOptions.GracefulShutdownTryCtrlC)
-                .ConfigureAwait(true);
-            if (!exitedGracefully && !SafeProcessHasExited(proc))
-            {
-                logger.Warn("Server did not exit gracefully in time; forcing termination.");
-                try
-                {
-                    proc.Kill(true);
-                    proc.WaitForExit(5000);
-                }
-                catch (Exception ex)
-                {
-                    logger.Warn($"Force termination step failed: {ex.Message}");
-                }
-            }
+            UpdateStatus("Stopping — waiting for server to save and exit");
+            var exited = await ServerShutdown.RequestAsync(
+                proc, TimeSpan.FromSeconds(waitSeconds),
+                managerOptions.GracefulShutdownTryCtrlC
+                    ? pid => WindowsConsoleShutdown.TrySendCtrlC(pid, logger)
+                    : null,
+                logger);
 
-            if (!SafeProcessHasExited(proc))
+            if (!exited && !SafeProcessHasExited(proc))
             {
-                // Ownership is retained: never report Idle while the process may still be alive.
                 _serverExitUnconfirmed = true;
-                logger.Error("Server process did not exit; keeping process ownership and reporting a failed stop.");
-                UpdateStatus("Stop failed — process still running");
+                logger.Warn($"Server still running after {waitSeconds}s. No force kill was sent. Automatic restarts paused until the server exits.");
+                UpdateStatus("Stop timed out — server still running, automatic restarts paused");
                 SetStartButtonForRunningProcess();
-                MessageBox.Show(
-                    this,
-                    "The server process did not exit. The manager still owns the process; use Force kill or wait for it to exit before starting a replacement.",
-                    "Stop did not complete",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning);
-                return;
+                return false;
             }
 
             ReleaseServerProcess(proc);
@@ -395,6 +376,7 @@ public partial class Form1 : Form
                     "*The manager stopped the dedicated server.*",
                     DiscordWebhookEmbedFactory.BuildLifecycleExtras(managerOptions, currentServerSettings, DateTime.Now));
             }
+            return true;
         }
         catch (Exception ex)
         {
@@ -414,6 +396,7 @@ public partial class Form1 : Form
                 UpdateStatus("Stop failed — see log");
                 SetStartButtonForRunningProcess();
             }
+            return false;
         }
         finally
         {
@@ -444,99 +427,6 @@ public partial class Form1 : Form
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
         {
             logger.Warn($"Process exit state could not be read ({ex.GetType().Name}); treating the process as still running.");
-            return false;
-        }
-    }
-
-    private async Task<bool> RequestGracefulShutdownAsync(Process process, TimeSpan totalTimeout, bool tryCtrlC)
-    {
-        try
-        {
-            if (SafeProcessHasExited(process))
-            {
-                return true;
-            }
-
-            var deadline = DateTime.UtcNow + totalTimeout;
-
-            if (tryCtrlC && RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                try
-                {
-                    if (WindowsConsoleShutdown.TrySendCtrlC(process.Id))
-                    {
-                        logger.Info("Sent Ctrl+C to the server process (graceful shutdown).");
-                    }
-                    else
-                    {
-                        logger.Warn("Ctrl+C could not be delivered to the server process; stdin fallback may be used.");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    logger.Warn($"Ctrl+C delivery threw: {ex.Message}");
-                }
-            }
-            else if (!tryCtrlC)
-            {
-                logger.Info("Ctrl+C skipped by manager option; using stdin quit/exit when available.");
-            }
-
-            // After Ctrl+C (when enabled), allow time to flush saves before stdin. When Ctrl+C is disabled, go to stdin immediately.
-            DateTime firstPhaseEnd;
-            if (tryCtrlC)
-            {
-                firstPhaseEnd = DateTime.UtcNow + TimeSpan.FromSeconds(45);
-                if (firstPhaseEnd > deadline)
-                {
-                    firstPhaseEnd = deadline;
-                }
-            }
-            else
-            {
-                firstPhaseEnd = DateTime.UtcNow;
-            }
-
-            while (DateTime.UtcNow < firstPhaseEnd)
-            {
-                if (SafeProcessHasExited(process))
-                {
-                    return true;
-                }
-
-                await Task.Delay(250).ConfigureAwait(true);
-            }
-
-            if (!SafeProcessHasExited(process) && process.StartInfo.RedirectStandardInput)
-            {
-                try
-                {
-                    await process.StandardInput.WriteLineAsync("quit").ConfigureAwait(true);
-                    await process.StandardInput.WriteLineAsync("exit").ConfigureAwait(true);
-                    await process.StandardInput.FlushAsync().ConfigureAwait(true);
-                    logger.Info("Sent quit/exit on stdin (secondary shutdown path).");
-                }
-                catch (Exception ex)
-                {
-                    logger.Warn($"Stdin shutdown commands failed: {ex.Message}");
-                }
-            }
-
-            while (DateTime.UtcNow < deadline)
-            {
-                if (SafeProcessHasExited(process))
-                {
-                    return true;
-                }
-
-                await Task.Delay(250).ConfigureAwait(true);
-            }
-
-            return SafeProcessHasExited(process);
-        }
-        catch (Exception ex)
-        {
-            logger.Warn($"Graceful shutdown request failed; will force stop. {ex.Message}");
             return false;
         }
     }
@@ -589,8 +479,7 @@ public partial class Form1 : Form
 
         // The modal dialog pumps messages: the process may have exited or another operation may
         // have started while it was open, so re-validate before taking the lifecycle lease.
-        proc = serverProc;
-        if (proc is null || _lifecycleDepth > 0 || restartInProgress)
+        if (!ReferenceEquals(proc, serverProc) || _lifecycleDepth > 0 || restartInProgress)
         {
             logger.Warn("Force kill ignored: the server state changed while the confirmation dialog was open.");
             UpdateStatus("Force kill ignored — server state changed");
@@ -775,18 +664,16 @@ public partial class Form1 : Form
                 "Restart cycle",
                 DiscordWebhookEmbedFactory.TruncateDescription(reason, managerOptions),
                 DiscordWebhookEmbedFactory.BuildOperationalExtras(managerOptions, currentServerSettings)).ConfigureAwait(true);
-            await StopProcessAsync(isRestartOperation: true).ConfigureAwait(true);
-
-            // The stop may have been a no-op because the process already exited on its own. Release
-            // a confirmed-exit handle here and refuse the replacement only when exit is unconfirmed.
-            if (!ReleaseExitedProcessOrBlockStart(out var blockReason))
+            var stopped = await StopProcessAsync(isRestartOperation: true).ConfigureAwait(true);
+            var blockReason = "Graceful shutdown did not complete. The server was not force killed.";
+            if (!stopped || !ReleaseExitedProcessOrBlockStart(out blockReason))
             {
                 logger.Error($"Restart ({reason}) cannot launch a replacement: {blockReason}");
-                UpdateStatus("Restart failed — previous process still running");
+                UpdateStatus("Restart canceled — shutdown incomplete");
                 PostDiscordWebhook(
                     DiscordWebhookEventKind.ServerRestartFailed,
                     "Restart did not come back online",
-                    "The previous server process did not exit, so a replacement was not launched.",
+                    blockReason,
                     DiscordWebhookEmbedFactory.BuildOperationalExtras(managerOptions, currentServerSettings));
                 return;
             }
@@ -849,10 +736,12 @@ public partial class Form1 : Form
         }
     }
 
-    private void Form1_FormClosing(object? sender, FormClosingEventArgs e)
+    private async void Form1_FormClosing(object? sender, FormClosingEventArgs e)
     {
+        _managerUpdateRequest?.Cancel();
         if (_isClosing)
         {
+            e.Cancel = serverProc != null;
             return;
         }
 
@@ -894,19 +783,15 @@ public partial class Form1 : Form
             return;
         }
 
-        var alreadyExited = SafeProcessHasExited(proc);
-        if (!serverStarted || alreadyExited)
+        if (SafeProcessHasExited(proc))
         {
-            if (alreadyExited)
-            {
-                ReleaseServerProcess(proc);
-            }
-
+            ReleaseServerProcess(proc);
             _isClosing = true;
             DisposeAutomationServiceOnClose();
             return;
         }
 
+        e.Cancel = true;
         var interactiveClose = e.CloseReason is CloseReason.UserClosing
             or CloseReason.ApplicationExitCall
             or CloseReason.MdiFormClosing
@@ -915,137 +800,37 @@ public partial class Form1 : Form
         if (interactiveClose)
         {
             var confirm = MessageBox.Show(
-                "The dedicated server is still running. Closing the manager will stop the server immediately (not a graceful shutdown). Unsaved progress may be lost.\n\nClose the manager anyway?",
+                "Stop the server gracefully and close the manager?\n\nIf the server does not exit, the manager will stay open.",
                 "Server is running",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2);
-            if (confirm != DialogResult.Yes)
+            if (confirm != DialogResult.Yes || !ReferenceEquals(serverProc, proc))
             {
-                e.Cancel = true;
                 return;
             }
         }
 
         _isClosing = true;
-        SynchronouslyShutdownServerForAppClose(notifyDiscord: interactiveClose);
-        DisposeAutomationServiceOnClose();
-    }
-
-    /// <summary>
-    /// Terminates the game process without graceful shutdown. Used when exiting the app; avoids blocking on <see cref="StopProcessAsync"/>.
-    /// </summary>
-    private void SynchronouslyShutdownServerForAppClose(bool notifyDiscord)
-    {
-        var proc = serverProc;
-        if (proc == null)
-        {
-            return;
-        }
-
         try
         {
-            if (!SafeProcessHasExited(proc))
+            if (await StopProcessAsync() && serverProc == null)
             {
-                logger.Warn("Terminating server process because the manager is closing.");
-                try
-                {
-                    proc.Kill(entireProcessTree: true);
-                }
-                catch (Exception ex)
-                {
-                    logger.Error("Could not kill server process on manager exit.", ex);
-                }
-
-                try
-                {
-                    proc.WaitForExit(8000);
-                }
-                catch
-                {
-                    // best-effort
-                }
+                // Finish this cancellable event before asking WinForms to close again.
+                BeginInvoke(Close);
             }
         }
         catch (Exception ex)
         {
-            logger.Error("Shutdown cleanup failed while closing manager.", ex);
+            logger.Error("Could not stop the server while closing the manager.", ex);
         }
-
-        if (SafeProcessHasExited(proc))
+        finally
         {
-            ReleaseServerProcess(proc);
-        }
-        else
-        {
-            // Never dispose a handle whose exit is unconfirmed; the manager cannot track it after close.
-            _serverExitUnconfirmed = true;
-            logger.Error("Server process exit could not be confirmed while closing the manager; the handle is retained and not disposed.");
-        }
-
-        serverStarted = false;
-        _serverReadyAnnounced = 0;
-        playerTracker.Clear();
-
-        if (notifyDiscord)
-        {
-            PostDiscordWebhook(
-                DiscordWebhookEventKind.ServerStop,
-                "Session offline",
-                "*The manager closed and the server was stopped immediately.*",
-                DiscordWebhookEmbedFactory.BuildLifecycleExtras(managerOptions, currentServerSettings, DateTime.Now));
+            _isClosing = false;
         }
     }
 
-    private void KillProcess(object? o, EventArgs e)
-    {
-        try
-        {
-            var proc = serverProc;
-            if (proc == null)
-            {
-                return;
-            }
-
-            if (!SafeProcessHasExited(proc))
-            {
-                logger.Warn("Server process still running after close; applying best-effort kill.");
-                try
-                {
-                    proc.Kill(entireProcessTree: true);
-                }
-                catch (Exception ex)
-                {
-                    logger.Warn($"Final kill on FormClosed failed: {ex.Message}");
-                }
-
-                try
-                {
-                    proc.WaitForExit(3000);
-                }
-                catch
-                {
-                    // best-effort
-                }
-            }
-
-            if (SafeProcessHasExited(proc))
-            {
-                ReleaseServerProcess(proc);
-            }
-            else
-            {
-                _serverExitUnconfirmed = true;
-                logger.Error("Final kill on FormClosed could not confirm exit; the process handle is retained and not disposed.");
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.Error("FormClosed process cleanup failed.", ex);
-        }
-    }
-
-        private void HandleExeOutput(object sender, DataReceivedEventArgs e)
+    private void HandleExeOutput(object sender, DataReceivedEventArgs e)
     {
         if (string.IsNullOrWhiteSpace(e.Data))
         {
@@ -1065,7 +850,13 @@ public partial class Form1 : Form
                 DiscordWebhookEmbedFactory.BuildLaunchExtras(managerOptions, currentServerSettings, TryReadProspectSummaryForDiscord()));
         }
 
-        var playerLine = playerTracker.ProcessLogLine(line);
+        PlayerLogLineResult playerLine;
+        lock (_serverProcDisposeLock)
+        {
+            // Late output from a previous run cannot repopulate the current roster.
+            if (!ReferenceEquals(sender, serverProc) || !serverStarted) return;
+            playerLine = playerTracker.ProcessLogLine(line);
+        }
         switch (playerLine.Kind)
         {
             case PlayerLogHintKind.Joined when !string.IsNullOrWhiteSpace(playerLine.PlayerName):
@@ -1107,15 +898,6 @@ public partial class Form1 : Form
                 "Hazard ping",
                 DiscordWebhookEmbedFactory.TruncateDescription(line, managerOptions, 2000),
                 DiscordWebhookEmbedFactory.BuildMinimalServerTag(managerOptions, currentServerSettings.SteamServerName));
-        }
-
-        if (playerLine.Kind == PlayerLogHintKind.Joined)
-        {
-            possibleServerEmpty = false;
-        }
-        else if (playerLine.Kind == PlayerLogHintKind.Left)
-        {
-            possibleServerEmpty = true;
         }
 
         logger.Info(line, isGameProcessOutput: true);

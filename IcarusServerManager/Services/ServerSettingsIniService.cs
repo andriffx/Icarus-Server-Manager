@@ -161,6 +161,7 @@ internal sealed class ServerSettingsIniService
         var args = new List<string>
         {
             "-nosteamclient",
+            "-stdout",
             $"-Port={gamePort}",
             $"-QueryPort={queryPort}"
         };

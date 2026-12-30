@@ -1,128 +1,64 @@
 using Newtonsoft.Json.Linq;
+using System.Text.RegularExpressions;
 
 namespace IcarusServerManager.Services;
 
 internal sealed class ManagerUpdateService
 {
-    private static readonly HttpClient Http = new();
+    public const string Repository = "andriffx/Icarus-Server-Manager";
+    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
+    private readonly HttpClient _http;
 
-    static ManagerUpdateService()
+    public ManagerUpdateService(HttpClient? http = null)
     {
-        Http.Timeout = TimeSpan.FromSeconds(30);
-        Http.DefaultRequestHeaders.UserAgent.ParseAdd("IcarusServerManager/1.0");
+        _http = http ?? SharedHttp;
+    }
+
+    private static HttpRequestMessage CreateRequest(string url)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd($"IcarusServerManager/{typeof(ManagerUpdateService).Assembly.GetName().Version}");
+        return request;
     }
 
     public async Task<ManagerReleaseInfo?> GetLatestReleaseAsync(bool includePrerelease, CancellationToken ct)
     {
-        // Always scan recent releases: `releases/latest` may point at an editor-only tag when both tools share one repo.
-        var url = "https://api.github.com/repos/DukeVenator/Icarus-Server-Manager-Tool/releases?per_page=30";
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
+        // Manager and editor tags may be interleaved and release dates need not follow version order.
+        using var req = CreateRequest($"https://api.github.com/repos/{Repository}/releases?per_page=100");
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        var releases = JArray.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        ManagerReleaseInfo? latest = null;
+        foreach (var release in releases.Children<JObject>())
         {
-            return null;
+            if (release.Value<bool>("draft") || (!includePrerelease && release.Value<bool>("prerelease")))
+            {
+                continue;
+            }
+
+            var tag = release.Value<string>("tag_name");
+            if (tag == null || !TryParseTagVersion(tag, out var version) ||
+                (latest != null && version <= latest.Version))
+            {
+                continue;
+            }
+
+            var candidate = new ManagerReleaseInfo(tag, version);
+            if (release["assets"] is JArray assets && assets.Children<JObject>().Any(asset =>
+                asset.Value<string>("name") == candidate.AssetName &&
+                asset.Value<string>("browser_download_url") == candidate.DownloadUrl))
+            {
+                latest = candidate;
+            }
         }
 
-        var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return null;
-        }
-
-        var token = JToken.Parse(json);
-        if (token.Type != JTokenType.Array)
-        {
-            return null;
-        }
-
-        foreach (var release in token.Children<JObject>())
-        {
-            if (release.Value<bool?>("draft") ?? false)
-            {
-                continue;
-            }
-
-            if (!includePrerelease && (release.Value<bool?>("prerelease") ?? false))
-            {
-                continue;
-            }
-
-            var tag = release.Value<string>("tag_name")?.Trim();
-            if (string.IsNullOrWhiteSpace(tag) || !IsManagerReleaseTag(tag))
-            {
-                continue;
-            }
-
-            var assets = release["assets"] as JArray;
-            var zipAsset = TryPickManagerZipAsset(assets);
-            if (zipAsset == null)
-            {
-                continue;
-            }
-
-            var downloadUrl = zipAsset.Value<string>("browser_download_url");
-            var assetName = zipAsset.Value<string>("name");
-            if (string.IsNullOrWhiteSpace(downloadUrl) || string.IsNullOrWhiteSpace(assetName))
-            {
-                continue;
-            }
-
-            return new ManagerReleaseInfo(
-                TagName: tag,
-                Name: release.Value<string>("name") ?? tag,
-                HtmlUrl: release.Value<string>("html_url") ?? string.Empty,
-                DownloadUrl: downloadUrl,
-                AssetName: assetName);
-        }
-
-        return null;
+        return latest;
     }
 
-    private static bool IsManagerReleaseTag(string tag)
+    public async Task DownloadAssetAsync(ManagerReleaseInfo release, string destinationPath, CancellationToken ct)
     {
-        if (tag.StartsWith("editor-", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        if (tag.StartsWith("manager-", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        // Legacy manager tags: v1.2.3
-        return tag.StartsWith("v", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static JObject? TryPickManagerZipAsset(JArray? assets)
-    {
-        return assets?.Children<JObject>().FirstOrDefault(a =>
-        {
-            var name = a.Value<string>("name") ?? string.Empty;
-            if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
-                !name.Contains("IcarusServerManager", StringComparison.OrdinalIgnoreCase) ||
-                !name.Contains("win", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            // Prefer manager track zips when both tools share the same release page.
-            return name.Contains("manager-", StringComparison.OrdinalIgnoreCase) ||
-                   !name.Contains("ProspectEditor", StringComparison.OrdinalIgnoreCase);
-        }) ?? assets?.Children<JObject>().FirstOrDefault(a =>
-        {
-            var name = a.Value<string>("name") ?? string.Empty;
-            return name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) &&
-                   name.Contains("IcarusServerManager", StringComparison.OrdinalIgnoreCase) &&
-                   name.Contains("win", StringComparison.OrdinalIgnoreCase);
-        }) ?? assets?.Children<JObject>().FirstOrDefault(a =>
-            (a.Value<string>("name") ?? string.Empty).EndsWith(".zip", StringComparison.OrdinalIgnoreCase));
-    }
-
-    public async Task DownloadAssetAsync(string url, string destinationPath, CancellationToken ct)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var req = CreateRequest(release.DownloadUrl);
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         await using var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         await using var dst = File.Create(destinationPath);
@@ -131,24 +67,13 @@ internal sealed class ManagerUpdateService
 
     public static bool TryParseTagVersion(string tag, out Version version)
     {
-        var raw = tag.Trim();
-        if (raw.StartsWith("manager-", StringComparison.OrdinalIgnoreCase))
-        {
-            raw = raw["manager-".Length..];
-        }
-
-        if (raw.StartsWith("v", StringComparison.OrdinalIgnoreCase))
-        {
-            raw = raw[1..];
-        }
-
-        return Version.TryParse(raw, out version!);
+        var match = Regex.Match(tag, @"\A(?:manager-)?v([0-9]+\.[0-9]+\.[0-9]+)\z");
+        return Version.TryParse(match.Groups[1].Value, out version!);
     }
 }
 
-internal sealed record ManagerReleaseInfo(
-    string TagName,
-    string Name,
-    string HtmlUrl,
-    string DownloadUrl,
-    string AssetName);
+internal sealed record ManagerReleaseInfo(string TagName, Version Version)
+{
+    public string AssetName => $"IcarusServerManager-{TagName}-win-x64.zip";
+    public string DownloadUrl => $"https://github.com/{ManagerUpdateService.Repository}/releases/download/{TagName}/{AssetName}";
+}

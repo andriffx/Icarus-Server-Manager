@@ -4,9 +4,7 @@ name: release-manager
 # workflow_dispatch runs tests + publish and uploads a build artifact (no GitHub Release).
 # Tag pushes create a GitHub Release + IcarusServerManager-<tag>-win-x64.zip and update README (<!-- MANAGER_RELEASE_BLOCK -->).
 #
-# Tag pushes run scripts/Set-ManagerReleaseBuildOutputs.ps1 and pass -p:Version / -p:AssemblyVersion / -p:FileVersion
-# (and InformationalVersion) into dotnet build + dotnet publish so the exe matches the tag without manually editing
-# IcarusServerManager.csproj. Tags must look like manager-v1.2.3 or v1.2.3 (three-part numeric semver only).
+# Branch builds use ManagerVersion in Directory.Build.props. Release tags supply X.Y.Z.
 
 on:
   push:
@@ -22,6 +20,10 @@ concurrency:
 jobs:
   test:
     runs-on: windows-latest
+    outputs:
+      semver: ${{ steps.mgrrel.outputs.semver }}
+      package: ${{ steps.mgrrel.outputs.package }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -32,7 +34,7 @@ jobs:
       - name: Set manager release build outputs from tag
         id: mgrrel
         shell: pwsh
-        run: ./scripts/Set-ManagerReleaseBuildOutputs.ps1 -RefName "${{ github.ref_name }}" -Sha "${{ github.sha }}"
+        run: ./scripts/Set-ManagerReleaseBuildOutputs.ps1
 
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v5
@@ -45,20 +47,8 @@ jobs:
       - name: Build
         shell: pwsh
         env:
-          APPLY: ${{ steps.mgrrel.outputs.apply }}
-          SEMVER: ${{ steps.mgrrel.outputs.semver }}
-          ASM: ${{ steps.mgrrel.outputs.assembly_version }}
-          INFO: ${{ steps.mgrrel.outputs.informational }}
-        run: |
-          if ($env:APPLY -eq 'true') {
-            dotnet build IcarusServerManager.sln --configuration Release --no-restore `
-              -p:Version=$env:SEMVER `
-              -p:AssemblyVersion=$env:ASM `
-              -p:FileVersion=$env:ASM `
-              -p:InformationalVersion=$env:INFO
-          } else {
-            dotnet build IcarusServerManager.sln --configuration Release --no-restore
-          }
+          MANAGER_VERSION: ${{ steps.mgrrel.outputs.semver }}
+        run: dotnet build IcarusServerManager.sln -c Release --no-restore "-p:ManagerVersion=$env:MANAGER_VERSION"
 
       - name: Test
         run: dotnet test IcarusServerManager.sln --configuration Release --no-build --verbosity normal --collect:"XPlat Code Coverage" --results-directory "${{ github.workspace }}/TestResults"
@@ -79,10 +69,12 @@ jobs:
 
   publish:
     needs: test
-    if: success()
     runs-on: windows-latest
     permissions:
       contents: write
+    env:
+      MANAGER_VERSION: ${{ needs.test.outputs.semver }}
+      PACKAGE: ${{ needs.test.outputs.package }}
 
     steps:
       - name: Checkout
@@ -91,51 +83,38 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
-      - name: Set manager release build outputs from tag
-        id: mgrrel
-        shell: pwsh
-        run: ./scripts/Set-ManagerReleaseBuildOutputs.ps1 -RefName "${{ github.ref_name }}" -Sha "${{ github.sha }}"
-
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "8.0.x"
 
-      - name: Publish (win-x64, framework-dependent)
+      - name: Publish and verify manager binaries
         shell: pwsh
-        env:
-          APPLY: ${{ steps.mgrrel.outputs.apply }}
-          SEMVER: ${{ steps.mgrrel.outputs.semver }}
-          ASM: ${{ steps.mgrrel.outputs.assembly_version }}
-          INFO: ${{ steps.mgrrel.outputs.informational }}
         run: |
-          if ($env:APPLY -eq 'true') {
-            dotnet publish IcarusServerManager/IcarusServerManager.csproj -c Release -r win-x64 --self-contained false `
-              -o "${{ github.workspace }}/publish" --verbosity minimal `
-              -p:Version=$env:SEMVER `
-              -p:AssemblyVersion=$env:ASM `
-              -p:FileVersion=$env:ASM `
-              -p:InformationalVersion=$env:INFO
-          } else {
-            dotnet publish IcarusServerManager/IcarusServerManager.csproj -c Release -r win-x64 --self-contained false `
-              -o "${{ github.workspace }}/publish" --verbosity minimal
+          dotnet publish IcarusServerManager/IcarusServerManager.csproj -c Release -r win-x64 --self-contained false `
+            -o ./publish "-p:ManagerVersion=$env:MANAGER_VERSION"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($name in 'IcarusServerManager', 'ManagerUpdater') {
+            $dll = (Get-Item "./publish/$name.dll").FullName
+            $assembly = [Reflection.AssemblyName]::GetAssemblyName($dll).Version.ToString()
+            $file = (Get-Item "./publish/$name.exe").VersionInfo.FileVersion
+            if ($assembly -ne "$env:MANAGER_VERSION.0" -or $file -ne $assembly) {
+              throw "$name version mismatch (expected $env:MANAGER_VERSION.0, assembly $assembly, file $file)"
+            }
           }
-
-      - name: Zip publish folder
-        shell: pwsh
-        run: Compress-Archive -Path "${{ github.workspace }}/publish/*" -DestinationPath "${{ github.workspace }}/IcarusServerManager-${{ github.ref_name }}-win-x64.zip" -Force
+          Compress-Archive -Path "./publish/*" -DestinationPath "./$env:PACKAGE.zip" -Force
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v6
         with:
-          name: IcarusServerManager-${{ github.ref_name }}-win-x64
+          name: ${{ needs.test.outputs.package }}
           path: ${{ github.workspace }}/publish/
 
       - name: Create GitHub Release (manager tags only)
         if: github.event_name == 'push' && (startsWith(github.ref_name, 'manager-') || startsWith(github.ref_name, 'v'))
         uses: softprops/action-gh-release@v3
         with:
-          files: IcarusServerManager-${{ github.ref_name }}-win-x64.zip
+          files: ${{ needs.test.outputs.package }}.zip
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

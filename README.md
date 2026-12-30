@@ -1,8 +1,8 @@
 # Icarus Server Manager + Prospect Editor
 
-[![CI](https://github.com/DukeVenator/Icarus-Server-Manager-Tool/actions/workflows/dotnet-ci.yml/badge.svg)](https://github.com/DukeVenator/Icarus-Server-Manager-Tool/actions/workflows/dotnet-ci.yml)
-[![Coverage](https://codecov.io/gh/DukeVenator/Icarus-Server-Manager-Tool/branch/main/graph/badge.svg)](https://codecov.io/gh/DukeVenator/Icarus-Server-Manager-Tool)
-[![Manager Release](https://img.shields.io/github/v/tag/DukeVenator/Icarus-Server-Manager-Tool?filter=manager-v*&label=manager%20release)](https://github.com/DukeVenator/Icarus-Server-Manager-Tool/releases)
+[![CI](https://github.com/andriffx/Icarus-Server-Manager/actions/workflows/dotnet-ci.yml/badge.svg)](https://github.com/andriffx/Icarus-Server-Manager/actions/workflows/dotnet-ci.yml)
+[![Coverage](https://codecov.io/gh/andriffx/Icarus-Server-Manager/branch/main/graph/badge.svg)](https://codecov.io/gh/andriffx/Icarus-Server-Manager)
+[![Manager Release](https://img.shields.io/github/v/tag/andriffx/Icarus-Server-Manager?filter=manager-v*&label=manager%20release)](https://github.com/andriffx/Icarus-Server-Manager/releases)
 [![Editor Release](https://img.shields.io/github/v/tag/DukeVenator/Icarus-Server-Manager-Tool?filter=editor-v*&label=editor%20release)](https://github.com/DukeVenator/Icarus-Server-Manager-Tool/releases)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE.md)
 [![.NET 8](https://img.shields.io/badge/.NET-8-512BD4)](https://dotnet.microsoft.com/download/dotnet/8.0)
@@ -17,7 +17,7 @@ the boring parts for me.
 They're free, they're what my group uses, and 3.0 is the version I'm happiest with so far.
 
 <!-- MANAGER_RELEASE_BLOCK -->
-**Latest Server Manager release:** [manager-v3.0.0](https://github.com/DukeVenator/Icarus-Server-Manager-Tool/releases/tag/manager-v3.0.0) — on that page, download **IcarusServerManager-manager-v3.0.0-win-x64.zip** from **Assets** (Windows; requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)).
+Download the Windows x64 ZIP from [Server Manager releases](https://github.com/andriffx/Icarus-Server-Manager/releases). Extract the entire package and install the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0).
 <!-- /MANAGER_RELEASE_BLOCK -->
 
 <!-- EDITOR_RELEASE_BLOCK -->
@@ -190,7 +190,12 @@ prospects.
 - Console with filters and presets (Minimal, Balanced, Verbose, QuietGame, Custom).
 - CPU, memory and uptime stats, with a chart and CSV export.
 - Last World view, plus a prospect picker for swapping the active world.
-- Player hints parsed from the server log.
+- The **Players** tab shows live connections, used slots, local join times and session durations.
+  Select a row and click **Copy Steam ID** when the server supplies one. The tab keeps the latest
+  500 join, leave and server stop events across restarts until you close the manager.
+- Player tracking reads server output before console filters apply. It works without a prospect
+  save. The **Stats** tab labels the optional save snapshot separately. Missing or unrecognized
+  server messages can make the live list incomplete.
 
 **Config and backups**
 
@@ -359,8 +364,9 @@ dotnet publish IcarusServerManager/IcarusServerManager.csproj -c Release -r win-
 dotnet publish IcarusProspectEditor/IcarusProspectEditor.csproj -c Release -r win-x64 --self-contained false -o ./publish-editor
 ```
 
-The version comes from the git tag. A tagged commit builds that exact version; anything after a tag
-builds the next prerelease with the commit hash. You don't edit version numbers in the projects.
+Local and branch builds of Server Manager and ManagerUpdater use `ManagerVersion` in
+`Directory.Build.props` (currently `3.1.0`). The release workflow takes the version from
+the manager tag when building a tag. The Prospect Editor uses MinVer independently.
 
 ---
 
@@ -371,12 +377,18 @@ Tags drive everything:
 - Server Manager: `manager-vX.Y.Z` (legacy `vX.Y.Z` still works)
 - Prospect Editor: `editor-vX.Y.Z`
 
-`dotnet-ci.yml` builds and tests branches and pull requests. The two release workflows build the
-zips, create the GitHub release, and update the release block at the top of this file.
+`dotnet-ci.yml` builds and tests branches and pull requests. Running `release-manager` manually
+uploads an Actions artifact. Pushing a manager tag creates a GitHub Release with the matching
+`IcarusServerManager-<tag>-win-x64.zip` and updates the release block above.
+
+Server Manager checks public releases in `andriffx/Icarus-Server-Manager` for a newer compatible
+version. Disable automatic checks in Manager Settings to skip startup and scheduled checks.
+**Check manager updates now** still works while automatic checks are off. Stop the server and
+wait for server operations to finish before updating.
 
 ```bash
-git tag -a manager-v3.0.0 -m "Icarus Server Manager 3.0.0"
-git push origin manager-v3.0.0
+git tag -a manager-v3.1.0 -m "Icarus Server Manager 3.1.0"
+git push origin manager-v3.1.0
 
 git tag -a editor-v3.0.0 -m "Icarus Prospect Editor 3.0.0"
 git push origin editor-v3.0.0

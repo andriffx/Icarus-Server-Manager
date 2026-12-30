@@ -104,6 +104,7 @@ public sealed class ServerSettingsIniServiceTests : IDisposable
         };
 
         var args = _service.BuildLaunchArguments(model, 17777, 27015);
+        Assert.Contains("-stdout", args, StringComparison.Ordinal);
         Assert.Contains("-Port=17777", args, StringComparison.Ordinal);
         Assert.Contains("-QueryPort=27015", args, StringComparison.Ordinal);
         Assert.Contains("-SteamServerName=\"Test Server\"", args, StringComparison.Ordinal);

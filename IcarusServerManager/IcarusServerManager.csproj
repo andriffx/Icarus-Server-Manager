@@ -13,8 +13,6 @@
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
-    <!-- Manager releases are tagged manager-vX.Y.Z; MinVer derives the version from that tag. -->
-    <MinVerTagPrefix>manager-v</MinVerTagPrefix>
   </PropertyGroup>
 
   <ItemGroup>

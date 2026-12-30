@@ -161,7 +161,6 @@ public sealed class ManagerOptionsSchemaMigrationTests : IDisposable
         File.WriteAllText(_path, """
             {
               "OptionsSchemaVersion": 8,
-              "ManagerUpdateCheckEnabled": false,
               "ManagerUpdateCheckIntervalHours": 1000
             }
             """);
@@ -172,5 +171,13 @@ public sealed class ManagerOptionsSchemaMigrationTests : IDisposable
         Assert.Equal(6, o.ManagerUpdateCheckIntervalHours);
         Assert.False(o.ManagerUpdateIncludePrerelease);
         Assert.True(o.ManagerUpdatePromptBeforeDownload);
+    }
+
+    [Fact]
+    public void Load_MigratesSchemaV9_PreservesDisabledManagerUpdates()
+    {
+        File.WriteAllText(_path, """{"OptionsSchemaVersion":8,"ManagerUpdateCheckEnabled":false}""");
+        var svc = new ManagerOptionsService(_path);
+        Assert.False(svc.Load().ManagerUpdateCheckEnabled);
     }
 }

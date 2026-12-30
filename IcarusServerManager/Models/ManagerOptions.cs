@@ -22,7 +22,7 @@ internal sealed class ManagerOptions
     /// <summary>When true, Windows stop sequence tries console Ctrl+C before stdin quit/exit.</summary>
     public bool GracefulShutdownTryCtrlC { get; set; } = true;
 
-    /// <summary>Max seconds to wait for graceful exit before force kill (clamped in UI).</summary>
+    /// <summary>Seconds to wait for graceful exit before canceling the operation and retaining the process.</summary>
     public int GracefulShutdownWaitSeconds { get; set; } = 120;
 
     public string UserDirOverride { get; set; } = string.Empty;

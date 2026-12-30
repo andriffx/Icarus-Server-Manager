@@ -15,7 +15,6 @@ public partial class Form1 : Form
     private bool serverStarted;
     private bool restartInProgress;
     private int _serverReadyAnnounced;
-    private bool possibleServerEmpty = true;
     private DateTime startTime;
     private DateTime lastRestartAt = DateTime.MinValue;
     private string lastRestartReason = "N/A";
@@ -46,7 +45,7 @@ public partial class Form1 : Form
     private const string ManagerMainExeName = "IcarusServerManager.exe";
     private DateTime _lastDiscordHeartbeatUtc = DateTime.MinValue;
     private DateTime _lastManagerUpdateCheckUtc = DateTime.MinValue;
-    private bool _managerUpdateCheckInProgress;
+    private CancellationTokenSource? _managerUpdateRequest;
     private bool _managerUpdatePromptShownThisRun;
     private bool _installPathPreviouslyValid = true;
     private bool _suppressConsoleLoggingEvents;
@@ -104,6 +103,7 @@ public partial class Form1 : Form
     private TabPage? _lastWorldTab;
     private RichTextBox? _lastWorldDetails;
     private ListBox? _onlinePlayersList;
+    private PlayersView? _playersView;
     private ProspectSummary? _prospectPlayersCache;
     private string _prospectPlayersCacheKey = string.Empty;
     private DateTime _prospectPlayersCacheUtc = DateTime.MinValue;
@@ -129,7 +129,6 @@ public partial class Form1 : Form
         DoubleBuffered = true;
             consoleTextbox.Text = "Initializing...";
         FormClosing += Form1_FormClosing;
-        FormClosed += KillProcess;
     }
 
     private void Form1_Load(object sender, EventArgs e)
@@ -144,7 +143,7 @@ public partial class Form1 : Form
         UpdateServerAvailability();
         RunSetupWizardIfNeeded();
         logger.Info("Server manager initialized.");
-        _ = CheckForManagerUpdateAsync(userInitiated: false);
+        _ = TickManagerUpdateCheckAsync();
     }
 
     public void WriteToConsole(string text, bool isGameProcessOutput = false)
@@ -160,51 +159,7 @@ public partial class Form1 : Form
             return;
         }
 
-        var dark = managerOptions.Theme.Equals("Dark", StringComparison.OrdinalIgnoreCase);
-        var defaultColor = consoleTextbox.ForeColor;
-        var lengthBefore = consoleTextbox.TextLength;
-        var savedStart = consoleTextbox.SelectionStart;
-        var savedLength = consoleTextbox.SelectionLength;
-        var preserveView = savedLength > 0
-            || (savedLength == 0 && savedStart < lengthBefore);
-
-        foreach (var raw in text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
-        {
-            var line = raw;
-            if (line.Length == 0)
-            {
-                continue;
-            }
-
-            if (!line.Equals("Initializing...", StringComparison.OrdinalIgnoreCase))
-            {
-                var kind = ConsoleLogFilter.Classify(line, isGameProcessOutput);
-                if (!ConsoleLogFilter.ShouldDisplay(kind, managerOptions))
-                {
-                    continue;
-                }
-            }
-
-            var color = ConsoleLogLineColorizer.ResolveLineColor(line, dark) ?? defaultColor;
-            consoleTextbox.SelectionStart = consoleTextbox.TextLength;
-            consoleTextbox.SelectionLength = 0;
-            consoleTextbox.SelectionColor = color;
-            consoleTextbox.AppendText(line + Environment.NewLine);
-        }
-
-        if (preserveView)
-        {
-            consoleTextbox.Select(savedStart, savedLength);
-            return;
-        }
-
-        consoleTextbox.SelectionStart = consoleTextbox.TextLength;
-        consoleTextbox.SelectionLength = 0;
-        consoleTextbox.SelectionColor = defaultColor;
-        if (managerOptions.AutoScrollConsole)
-        {
-            consoleTextbox.ScrollToCaret();
-        }
+        ConsoleLogView.Append(consoleTextbox, managerOptions, text, isGameProcessOutput);
     }
 
         private void serverNameBox_TextChanged(object sender, EventArgs e)

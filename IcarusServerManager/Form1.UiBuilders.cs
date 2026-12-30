@@ -18,6 +18,12 @@ public partial class Form1 : Form
         BuildManagerSettingsUi();
         BuildStatsUi();
         BuildLastWorldTab();
+        var playersTab = new TabPage { Name = "playersTab", Text = "Players" };
+        _playersView = new PlayersView();
+        playersTab.Controls.Add(_playersView);
+        settingsTabControl.TabPages.Insert(1, playersTab);
+        playerTracker.Changed += RefreshLivePlayers;
+        RefreshLivePlayers();
         BuildConsoleTabLayout();
     }
 
@@ -250,6 +256,11 @@ public partial class Form1 : Form
 
     private void UpdateConsoleAutoScrollButtonAppearance()
     {
+        if (managerOptions.AutoScrollConsole)
+        {
+            ConsoleLogView.FollowEnd(consoleTextbox);
+        }
+
         if (_consoleAutoScrollButton == null)
         {
             return;
@@ -259,8 +270,7 @@ public partial class Form1 : Form
         toolTips.SetToolTip(
             _consoleAutoScrollButton,
             "Toggles the same setting as Manager Settings → Auto Scroll Console. " +
-            "When On, new lines jump to the bottom unless you select text or move the caret away from the end (then the view is held so you can read). " +
-            "When Off, the log never scrolls for new lines.");
+            "On always follows the newest visible line. Turn it off to read or select older lines.");
     }
 
     private void SettingsTabControlOnSelectedIndexChanged(object? sender, EventArgs e)
@@ -268,6 +278,14 @@ public partial class Form1 : Form
         if (settingsTabControl.SelectedTab == _lastWorldTab)
         {
             RefreshLastWorldTab();
+        }
+        else if (settingsTabControl.SelectedTab?.Name == "playersTab")
+        {
+            BeginInvoke(RefreshLivePlayers);
+        }
+        else if (settingsTabControl.SelectedTab == consoleTab && managerOptions.AutoScrollConsole)
+        {
+            ConsoleLogView.FollowEnd(consoleTextbox);
         }
     }
 
@@ -634,7 +652,7 @@ public partial class Form1 : Form
         {
             toolTips.SetToolTip(
                 waitNum,
-                "Maximum time to wait for the server process to exit after stop before forcing termination.");
+                "If the server is still running after this time, it stays under management. Restart and close are canceled to protect saves.");
         }
 
         if (managerControls.TryGetValue("UpdateScheduleEnabled", out var scheduleToggle))
@@ -694,7 +712,7 @@ public partial class Form1 : Form
             Width = 650,
             Height = 22,
             Margin = new Padding(0, 10, 0, 0),
-            Text = "Players online — from Last Prospect save (IsCurrentlyPlaying) plus join/leave hints parsed from server output."
+            Text = "Players — live connections and the last saved snapshot. See Players for session history."
         };
         panel.Controls.Add(playersHeading);
         _onlinePlayersList = new ListBox

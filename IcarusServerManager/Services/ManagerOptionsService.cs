@@ -302,7 +302,7 @@ internal sealed class ManagerOptionsService
 
         if (o.OptionsSchemaVersion < 9)
         {
-            o.ManagerUpdateCheckEnabled = true;
+            // Missing values already default to enabled. Preserve an explicit opt-out.
             if (o.ManagerUpdateCheckIntervalHours is < 1 or > 168)
             {
                 o.ManagerUpdateCheckIntervalHours = 6;

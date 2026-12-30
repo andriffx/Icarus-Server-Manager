@@ -1,113 +1,135 @@
-using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using IcarusServerManager.Models;
 
 namespace IcarusServerManager.Services;
 
-/// <summary>
-/// Best-effort hints from dedicated server stdout/stderr (exact log lines vary by build).
-/// Merged with <see cref="ProspectMemberInfo.IsCurrentlyPlaying"/> from the prospect JSON for the Stats panel.
-/// </summary>
+/// <summary>Tracks connections from stdout and stderr independently of prospect saves and console filters.</summary>
 internal sealed class ServerOutputPlayerTracker
 {
-    private static readonly Regex SingleQuoted = new("'([^']{2,64})'", RegexOptions.Compiled);
-
-    /// <summary>Icarus dedicated: authoritative join (once per connection).</summary>
-    private static readonly Regex IcarusAddConnected = new(
-        @"(?i)AddConnectedPlayer[^\n]*\bPlayerName:\s*(.+?)(?:\s*\||\s*$)",
-        RegexOptions.Compiled);
-
-    /// <summary>Icarus: sync hint if Finalise appears without a prior Add line in the same session buffer.</summary>
-    private static readonly Regex IcarusFinalisePlayerName = new(
-        @"(?i)FinaliseConnectedPlayerInitialisation[^\n]*\bPlayerName:\s*(.+?)(?:\s*\||\s*$)",
-        RegexOptions.Compiled);
-
-    private static readonly Regex IcarusRemoveConnected = new(
-        @"(?i)RemoveConnectedPlayer[^\n]*\bPlayerName:\s*(.+?)(?:\s*\||\s*$)",
-        RegexOptions.Compiled);
-
+    private static readonly Regex SingleQuoted = new("'([^']{1,64})'", RegexOptions.Compiled);
+    private static readonly Regex Connection = new(
+        @"\b(AddConnectedPlayer|FinaliseConnectedPlayerInitialisation|RemoveConnectedPlayer)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex AccountId = new(
+        @"\b(?:SteamID(?:64)?|UserID)\s*[:=]\s*(?:Steam:)?\s*(\d{1,20})\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex ManagerLogPrefix = new(
-        @"^(?:\[[^\]]+\]\s*){1,2}",
-        RegexOptions.Compiled);
+        @"^(?:\[[^\]]+\]\s*){1,2}", RegexOptions.Compiled);
 
-    private readonly ConcurrentDictionary<string, byte> _hints = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _gate = new();
+    private readonly List<PlayerSession> _online = new();
+    private readonly List<PlayerActivity> _history = new();
 
-    public void Clear() => _hints.Clear();
+    public event Action? Changed;
+    public IReadOnlyList<PlayerSession> Online { get { lock (_gate) return _online.ToArray(); } }
+    public IReadOnlyList<PlayerActivity> History { get { lock (_gate) return _history.ToArray(); } }
+    public IReadOnlyCollection<string> HintNames => Online.Select(p => p.Name).ToArray();
+    public int OnlineCount { get { lock (_gate) return _online.Count; } }
 
-    public IReadOnlyCollection<string> HintNames => _hints.Keys.ToList();
-
-    /// <summary>Updates join/leave hints and reports what changed for this line, if anything.</summary>
-    public PlayerLogLineResult ProcessLogLine(string line)
+    public void Clear()
     {
-        if (string.IsNullOrWhiteSpace(line))
+        lock (_gate)
         {
-            return PlayerLogLineResult.None;
+            if (_online.Count == 0) return;
+            var now = DateTimeOffset.UtcNow;
+            foreach (var player in _online)
+            {
+                Record(player, PlayerActivityKind.ServerStopped, now);
+            }
+            _online.Clear();
         }
+        Changed?.Invoke();
+    }
 
+    private void Record(PlayerSession player, PlayerActivityKind kind, DateTimeOffset now)
+    {
+        _history.Insert(0, new PlayerActivity(player, kind, now));
+        if (_history.Count > 500) _history.RemoveAt(_history.Count - 1);
+    }
+
+    public PlayerLogLineResult ProcessLogLine(string line, DateTimeOffset? observedAt = null)
+    {
+        if (string.IsNullOrWhiteSpace(line)) return PlayerLogLineResult.None;
         var core = StripOptionalManagerPrefixes(line);
-
-        // --- Icarus LogConnectedPlayers (preferred) ---
-        var rm = IcarusRemoveConnected.Match(core);
-        if (rm.Success)
+        if (core.Contains("LogChat:", StringComparison.OrdinalIgnoreCase) ||
+            core.Contains("GlobalChat:", StringComparison.OrdinalIgnoreCase) ||
+            core.Contains("LocalChat:", StringComparison.OrdinalIgnoreCase))
         {
-            var leftName = NormalizePlayerName(rm.Groups[1].Value);
-            if (!string.IsNullOrEmpty(leftName))
-            {
-                _hints.TryRemove(leftName, out _);
-                return new PlayerLogLineResult(PlayerLogHintKind.Left, leftName);
-            }
-        }
-
-        var am = IcarusAddConnected.Match(core);
-        if (am.Success)
-        {
-            var joinName = NormalizePlayerName(am.Groups[1].Value);
-            if (!string.IsNullOrEmpty(joinName))
-            {
-                _hints[joinName] = 1;
-                return new PlayerLogLineResult(PlayerLogHintKind.Joined, joinName);
-            }
-        }
-
-        var fm = IcarusFinalisePlayerName.Match(core);
-        if (fm.Success)
-        {
-            var n = NormalizePlayerName(fm.Groups[1].Value);
-            if (!string.IsNullOrEmpty(n) && !_hints.ContainsKey(n))
-            {
-                _hints[n] = 1;
-                return new PlayerLogLineResult(PlayerLogHintKind.Joined, n);
-            }
-
             return PlayerLogLineResult.None;
         }
 
-        // --- Generic leave (quoted / legacy wording) ---
-        var lower = core.ToLowerInvariant();
-        if (LooksLikeGenericLeave(lower))
+        var connection = Connection.Match(core);
+        bool leaving;
+        string? name;
+        if (connection.Success)
         {
-            var left = TryExtractName(core);
-            if (!string.IsNullOrEmpty(left))
-            {
-                _hints.TryRemove(left, out _);
-                return new PlayerLogLineResult(PlayerLogHintKind.Left, left);
-            }
-
-            return PlayerLogLineResult.None;
+            leaving = connection.Value.Equals("RemoveConnectedPlayer", StringComparison.OrdinalIgnoreCase);
+            name = TryExtractPlayerNameColon(core);
+        }
+        else
+        {
+            var lower = core.ToLowerInvariant();
+            if (lower.Contains("logconnectedplayers") && lower.Contains("servertrycompleteplayerinitialisation"))
+                return PlayerLogLineResult.None;
+            leaving = LooksLikeGenericLeave(lower);
+            if (!leaving && !LooksLikeGenericJoin(lower)) return PlayerLogLineResult.None;
+            name = TryExtractName(core);
         }
 
-        // --- Generic join (avoid substring traps like "Initialisation" / unrelated "connect") ---
-        if (LooksLikeGenericJoin(lower) && !LooksLikeIcarusConnectedPlayersNoise(core, lower))
+        var idMatch = AccountId.Match(core);
+        var id = idMatch.Success ? idMatch.Groups[1].Value : null;
+        if (string.IsNullOrWhiteSpace(name) && (!leaving || id == null)) return PlayerLogLineResult.None;
+
+        PlayerLogLineResult result;
+        lock (_gate)
         {
-            var name = TryExtractName(core);
-            if (!string.IsNullOrWhiteSpace(name))
+            var now = observedAt ?? DateTimeOffset.UtcNow;
+            var player = id == null ? null : _online.Find(p => p.UserId == id);
+            if (player == null && name != null)
             {
-                _hints[name] = 1;
-                return new PlayerLogLineResult(PlayerLogHintKind.Joined, name);
+                // A name-only event is ambiguous when two connected accounts share a display name.
+                var matches = _online.Where(p => (id == null || p.UserId == null) &&
+                    p.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (matches.Length > 1) return PlayerLogLineResult.None;
+                player = matches.SingleOrDefault();
+            }
+
+            // The first log line with an ID can arrive after the initial name-only join.
+            if (player is { UserId: null } && id != null)
+            {
+                var identified = player with { UserId = id };
+                _online[_online.IndexOf(player)] = identified;
+                var index = _history.FindIndex(e => ReferenceEquals(e.Player, player));
+                if (index >= 0) _history[index] = _history[index] with { Player = identified };
+                player = identified;
+            }
+            else if (player != null && !leaving)
+            {
+                return PlayerLogLineResult.None;
+            }
+
+            if (leaving)
+            {
+                if (player == null) return PlayerLogLineResult.None;
+                _online.Remove(player);
+                Record(player, PlayerActivityKind.Left, now);
+                result = new PlayerLogLineResult(PlayerLogHintKind.Left, player.Name);
+            }
+            else if (player != null)
+            {
+                result = PlayerLogLineResult.None;
+            }
+            else
+            {
+                var joined = new PlayerSession(name!, id, now);
+                _online.Add(joined);
+                Record(joined, PlayerActivityKind.Joined, now);
+                result = new PlayerLogLineResult(PlayerLogHintKind.Joined, joined.Name);
             }
         }
 
-        return PlayerLogLineResult.None;
+        Changed?.Invoke();
+        return result;
     }
 
     private static string StripOptionalManagerPrefixes(string line)
@@ -130,7 +152,7 @@ internal sealed class ServerOutputPlayerTracker
     private static string NormalizePlayerName(string raw)
     {
         var s = raw.Trim();
-        if (s.Length is < 2 or > 64)
+        if (s.Length is < 1 or > 64)
         {
             return string.Empty;
         }
@@ -149,22 +171,6 @@ internal sealed class ServerOutputPlayerTracker
         || ContainsWord(lower, "joining")
         || (ContainsWord(lower, "connected") && (lower.Contains("player", StringComparison.Ordinal) || lower.Contains("login", StringComparison.Ordinal) || lower.Contains("client", StringComparison.Ordinal)))
         || (ContainsWord(lower, "login") && lower.Contains("success", StringComparison.Ordinal));
-
-    private static bool LooksLikeIcarusConnectedPlayersNoise(string core, string lower)
-    {
-        if (!lower.Contains("logconnectedplayers", StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        // Intermediate init lines; join/leave handled by explicit regexes above.
-        if (lower.Contains("servertrycompleteplayerinitialisation", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        return false;
-    }
 
     private static bool ContainsWord(string haystack, string word)
     {
@@ -212,7 +218,7 @@ internal sealed class ServerOutputPlayerTracker
             if (q0 >= 0 && q1 - q0 > 1)
             {
                 var inner = line.Substring(q0 + 1, q1 - q0 - 1).Trim();
-                if (inner.Length is >= 2 and <= 64 && !inner.Contains('\\', StringComparison.Ordinal) && !inner.Contains(':', StringComparison.Ordinal))
+                if (inner.Length is >= 1 and <= 64 && !inner.Contains('\\', StringComparison.Ordinal) && !inner.Contains(':', StringComparison.Ordinal))
                 {
                     return inner;
                 }
@@ -251,6 +257,6 @@ internal sealed class ServerOutputPlayerTracker
         }
 
         tail = NormalizePlayerName(tail);
-        return tail.Length is >= 2 and <= 64 ? tail : null;
+        return tail.Length is >= 1 and <= 64 ? tail : null;
     }
 }
