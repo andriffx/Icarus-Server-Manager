@@ -58,7 +58,7 @@ internal sealed class ProspectSummary
         {
             $"File: {Path.GetFileName(FullPath)}",
             $"Size on disk: {FormatBytes(FileSizeBytes)}",
-            $"Last modified: {LastWriteTimeLocal:g}",
+            $"Last modified: {LastWriteTimeLocal:yyyy-MM-dd HH:mm:ss}",
             string.Empty,
             $"ProspectID: {ProspectId ?? "—"}",
             $"ProspectDTKey (map): {ProspectDtKey ?? "—"}",

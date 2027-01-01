@@ -1,5 +1,13 @@
 # Changelog
 
+## Server Manager 3.1.1
+
+- Stop, restart and closing the manager now wait for a fresh, stable world save and verify a backup under `backups/SafeShutdown` before requesting exit. A recent save from an observed `/ReturnToLobby` transition can also qualify.
+- Pause gameplay before stopping. Changes made after the last verified save may be lost. Manual **Force Kill** bypasses these checks.
+- The default wait is the autosave interval plus 30 seconds. If verification or backup fails, the manager cancels shutdown and pauses automatic restarts. Check the log and retry Stop.
+- Console and Stats show **Last Save** and **Save Status**. Console also offers **Cancel wait**. Discord alerts for save failures are optional.
+- The manager checks the private Windows console before sending Ctrl+C and avoids a second interrupt during shutdown. Experimental stdin messages and commands have been removed.
+
 ## 3.0.0 (November 2026)
 
 This one is a rebuild, not a feature drop. Most of the editor and a big chunk of the manager were

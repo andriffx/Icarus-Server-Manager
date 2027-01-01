@@ -187,6 +187,7 @@ public partial class Form1 : Form
         SetControl("HighMemoryWarningMinutes", managerOptions.HighMemoryWarningMinutes);
         SetControl("GracefulShutdownTryCtrlC", managerOptions.GracefulShutdownTryCtrlC);
         SetControl("GracefulShutdownWaitSeconds", managerOptions.GracefulShutdownWaitSeconds);
+        SetControl("SaveVerificationTimeoutSeconds", Math.Clamp(managerOptions.SaveVerificationTimeoutSeconds, 0, 7500));
         SetControl("UserDirOverride", managerOptions.UserDirOverride);
         SetControl("SavedDirSuffix", managerOptions.SavedDirSuffix);
         SetControl("EnableDiscordWebhook", managerOptions.EnableDiscordWebhook);
@@ -205,6 +206,7 @@ public partial class Form1 : Form
         SetControl("DiscordWebhookNotifyIniLoadFailed", managerOptions.DiscordWebhookNotifyIniLoadFailed);
         SetControl("DiscordWebhookNotifyInstallPathIssue", managerOptions.DiscordWebhookNotifyInstallPathIssue);
         SetControl("DiscordWebhookNotifyRestartFailed", managerOptions.DiscordWebhookNotifyRestartFailed);
+        SetControl("DiscordWebhookNotifySaveFailure", managerOptions.DiscordWebhookNotifySaveFailure);
         SetControl("DiscordWebhookNotifyLevelUp", managerOptions.DiscordWebhookNotifyLevelUp);
         SetControl("DiscordWebhookNotifyPlayerDeath", managerOptions.DiscordWebhookNotifyPlayerDeath);
         SetControl("DiscordWebhookNotifyChat", managerOptions.DiscordWebhookNotifyChat);
@@ -236,6 +238,7 @@ public partial class Form1 : Form
         SetControl("LaunchQueryPort", managerOptions.LaunchQueryPort);
         SetControl("LaunchLogPath", managerOptions.LaunchLogPath);
         ReflectConsoleLoggingControlsFromModel();
+        RefreshSaveDisplay();
         UpdateConsoleAutoScrollButtonAppearance();
     }
 
@@ -303,6 +306,7 @@ public partial class Form1 : Form
         managerOptions.HighMemoryWarningMinutes = GetInt("HighMemoryWarningMinutes", 2);
         managerOptions.GracefulShutdownTryCtrlC = GetBool("GracefulShutdownTryCtrlC", true);
         managerOptions.GracefulShutdownWaitSeconds = Math.Clamp(GetInt("GracefulShutdownWaitSeconds", 120), 10, 900);
+        managerOptions.SaveVerificationTimeoutSeconds = GetInt("SaveVerificationTimeoutSeconds", 0);
         managerOptions.UserDirOverride = GetString("UserDirOverride", string.Empty);
         managerOptions.SavedDirSuffix = GetString("SavedDirSuffix", string.Empty);
         managerOptions.EnableDiscordWebhook = GetBool("EnableDiscordWebhook", false);
@@ -321,6 +325,7 @@ public partial class Form1 : Form
         managerOptions.DiscordWebhookNotifyIniLoadFailed = GetBool("DiscordWebhookNotifyIniLoadFailed", false);
         managerOptions.DiscordWebhookNotifyInstallPathIssue = GetBool("DiscordWebhookNotifyInstallPathIssue", false);
         managerOptions.DiscordWebhookNotifyRestartFailed = GetBool("DiscordWebhookNotifyRestartFailed", false);
+        managerOptions.DiscordWebhookNotifySaveFailure = GetBool("DiscordWebhookNotifySaveFailure", false);
         managerOptions.DiscordWebhookNotifyLevelUp = GetBool("DiscordWebhookNotifyLevelUp", false);
         managerOptions.DiscordWebhookNotifyPlayerDeath = GetBool("DiscordWebhookNotifyPlayerDeath", false);
         managerOptions.DiscordWebhookNotifyChat = GetBool("DiscordWebhookNotifyChat", false);

@@ -52,12 +52,13 @@ public partial class Form1 : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             Margin = new Padding(0),
             Padding = new Padding(0)
         };
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var top = new FlowLayoutPanel
         {
@@ -159,6 +160,7 @@ public partial class Form1 : Form
         root.Controls.Add(stack, 0, 0);
         consoleTextbox.Dock = DockStyle.Fill;
         root.Controls.Add(consoleTextbox, 0, 1);
+        root.Controls.Add(BuildSaveBar(), 0, 2);
         consoleTab.Controls.Add(root);
         consoleTab.ResumeLayout();
     }
@@ -296,7 +298,7 @@ public partial class Form1 : Form
             return;
         }
 
-        var path = TryGetLastProspectJsonPath();
+        var path = DisplayedWorldPath();
         if (path == null)
         {
             _lastWorldDetails.Text = "Set the server install location, then set Last Prospect Name (or use the … picker).";
@@ -402,7 +404,7 @@ public partial class Form1 : Form
         AddCheckField(editPanel, "Allow Non-Admins Delete", "AllowNonAdminsToDeleteProspects", false);
         AddCheckField(editPanel, "Fiber Foliage Respawn", "FiberFoliageRespawn", false);
         AddCheckField(editPanel, "Large Stones Respawn", "LargeStonesRespawn", false);
-        AddNumericField(editPanel, "Game Save Frequency", "GameSaveFrequency", 1, 120, 10);
+        AddNumericField(editPanel, "Game Save Frequency (minutes)", "GameSaveFrequency", 1, 120, 10);
         AddCheckField(editPanel, "Save Game On Exit", "SaveGameOnExit", true);
 
         var buttonPanel = new FlowLayoutPanel
@@ -561,6 +563,7 @@ public partial class Form1 : Form
         AddNumericField(panel, "High Memory Sustain Minutes", "HighMemorySustainMinutes", 1, 240, 5);
         AddNumericField(panel, "High Memory Warning Minutes", "HighMemoryWarningMinutes", 0, 120, 2);
         AddCheckField(panel, "Try Ctrl+C on stop (Windows)", "GracefulShutdownTryCtrlC", true);
+        AddNumericField(panel, "Safe shutdown wait (sec, 0 = autosave interval + 30 sec)", "SaveVerificationTimeoutSeconds", 0, 7500, 0);
         AddNumericField(panel, "Graceful shutdown max wait (sec)", "GracefulShutdownWaitSeconds", 10, 900, 120);
         AddTextField(panel, "UserDir Override", "UserDirOverride");
         AddTextField(panel, "SavedDirSuffix", "SavedDirSuffix");
@@ -587,6 +590,7 @@ public partial class Form1 : Form
         AddCheckField(panel, "Notify: INI load failed", "DiscordWebhookNotifyIniLoadFailed", false);
         AddCheckField(panel, "Notify: install path missing executable", "DiscordWebhookNotifyInstallPathIssue", false);
         AddCheckField(panel, "Notify: automated restart did not start server", "DiscordWebhookNotifyRestartFailed", false);
+        AddCheckField(panel, "Notify when save verification or backup fails", "DiscordWebhookNotifySaveFailure", false);
         AddCheckField(panel, "Notify: possible level-up / XP (heuristic)", "DiscordWebhookNotifyLevelUp", false);
         AddCheckField(panel, "Notify: possible player death (heuristic)", "DiscordWebhookNotifyPlayerDeath", false);
         AddCheckField(panel, "Notify: possible chat lines (heuristic)", "DiscordWebhookNotifyChat", false);
@@ -645,7 +649,7 @@ public partial class Form1 : Form
         {
             toolTips.SetToolTip(
                 ctrlCBox,
-                "When enabled, the manager tries Windows console Ctrl+C before sending quit/exit on stdin. Disable to send quit/exit immediately (faster when Ctrl+C never works).");
+                "Requests a private Unreal log console at next launch. After save verification, stop tries Ctrl+C, then a normal window close if unavailable.");
         }
 
         if (managerControls.TryGetValue("GracefulShutdownWaitSeconds", out var waitField) && waitField is NumericUpDown waitNum)
@@ -699,6 +703,8 @@ public partial class Form1 : Form
         };
 
         CreateStatLabel(panel, "Uptime");
+        CreateStatLabel(panel, "Last Save");
+        CreateStatLabel(panel, "Save Status");
         CreateStatLabel(panel, "RestartCountdown");
         CreateStatLabel(panel, "LastRestartReason");
         CreateStatLabel(panel, "CrashCount");

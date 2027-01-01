@@ -19,8 +19,9 @@ internal sealed class ManagerOptions
     public int HighMemorySustainMinutes { get; set; } = 5;
     public int HighMemoryWarningMinutes { get; set; } = 2;
 
-    /// <summary>When true, Windows stop sequence tries console Ctrl+C before stdin quit/exit.</summary>
+    /// <summary>Try private console Ctrl+C before a normal window close.</summary>
     public bool GracefulShutdownTryCtrlC { get; set; } = true;
+    public int SaveVerificationTimeoutSeconds { get; set; }
 
     /// <summary>Seconds to wait for graceful exit before canceling the operation and retaining the process.</summary>
     public int GracefulShutdownWaitSeconds { get; set; } = 120;
@@ -64,6 +65,7 @@ internal sealed class ManagerOptions
     public bool DiscordWebhookNotifyUnexpectedExit { get; set; }
     public bool DiscordWebhookNotifyInstallPathIssue { get; set; }
     public bool DiscordWebhookNotifyRestartFailed { get; set; }
+    public bool DiscordWebhookNotifySaveFailure { get; set; }
     /// <summary>Post a status summary on this interval (0 = disabled).</summary>
     public int DiscordWebhookHeartbeatIntervalHours { get; set; }
 

@@ -93,6 +93,25 @@ public sealed class ServerSettingsIniServiceTests : IDisposable
     }
 
     [Fact]
+    public void CtrlC_launch_requests_an_engine_console_even_with_a_custom_log_filename()
+    {
+        var args = _service.BuildLaunchArguments(new DedicatedServerSettingsModel(), 17777, 27015, "server.log");
+        Assert.Contains("-Log", args.Split(' '));
+        Assert.Contains("-NewConsole", args.Split(' '));
+        Assert.Contains("-stdout", args.Split(' '));
+        Assert.Contains("-Log=\"server.log\"", args);
+    }
+
+    [Fact]
+    public void Launch_with_ctrl_c_disabled_does_not_request_a_console()
+    {
+        var args = _service.BuildLaunchArguments(new DedicatedServerSettingsModel(), 17777, 27015, requestConsole: false);
+        Assert.DoesNotContain("-Log", args.Split(' '));
+        Assert.DoesNotContain("-NewConsole", args.Split(' '));
+        Assert.Contains("-stdout", args.Split(' '));
+    }
+
+    [Fact]
     public void BuildLaunchArguments_IncludesConfiguredFlags()
     {
         var model = new DedicatedServerSettingsModel

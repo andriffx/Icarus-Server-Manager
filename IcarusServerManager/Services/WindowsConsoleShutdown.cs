@@ -33,13 +33,17 @@ internal static class WindowsConsoleShutdown
 
     private static bool IgnoreCtrl(uint _) => true;
 
-    /// <summary>Returns false if the API calls failed (caller may try other shutdown paths).</summary>
-    public static bool TrySendCtrlC(int processId, Logger logger)
+    public static bool TrySendCtrlC(int processId, Logger logger) => UsePrivateConsole(processId, logger, true);
+
+    public static bool CheckConsole(int processId, Logger logger) => UsePrivateConsole(processId, logger, false);
+
+    private static bool UsePrivateConsole(int processId, Logger logger, bool send)
     {
+        var action = send ? "Ctrl+C" : "Console check";
         bool Failed(string operation)
         {
             var code = Marshal.GetLastWin32Error();
-            logger.Warn($"Ctrl+C failed for PID {processId} at {operation} (Win32 {code}): {new System.ComponentModel.Win32Exception(code).Message}");
+            logger.Warn($"{action} failed for PID {processId} at {operation} (Win32 {code}): {new System.ComponentModel.Win32Exception(code).Message}");
             return false;
         }
 
@@ -66,9 +70,11 @@ internal static class WindowsConsoleShutdown
 
             if (count != 2 || !members.Contains((uint)processId) || !members.Contains((uint)Environment.ProcessId))
             {
-                logger.Warn($"Skipped Ctrl+C for PID {processId}: the console is not private to this server.");
+                logger.Warn($"Skipped {action} for PID {processId}: the console is not private to this server.");
                 return false;
             }
+
+            if (!send) return true;
 
             if (!SetConsoleCtrlHandler(ignore, true))
             {

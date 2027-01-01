@@ -150,6 +150,19 @@ public sealed class AutomationServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SafeShutdown_failure_obeys_its_own_notification_switch()
+    {
+        using var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        using var svc = new AutomationService(_dir, handler, null);
+        var options = WebhookOptions();
+        options.DiscordWebhookNotifySaveFailure = false;
+        Assert.False(await svc.SendWebhookEventAsync(options, DiscordWebhookEventKind.SaveFailure, "Timeout"));
+        options.DiscordWebhookNotifySaveFailure = true;
+        Assert.True(await svc.SendWebhookEventAsync(options, DiscordWebhookEventKind.SaveFailure, "Timeout"));
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Fact]
     public async Task SendWebhookEventAsync_Success_UsesInjectedHandler_AndReturnsTrue()
     {
         using var handler = new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));

@@ -168,7 +168,7 @@ internal sealed class RestartPolicyService
                     return new RestartDecision
                     {
                         ShouldWarn = true,
-                        Reason = $"Interval restart warning: restart in {Math.Max(0, (int)(nextRestart - now).TotalMinutes)} minute(s)."
+                        Reason = $"Interval restart warning: restart in about {Math.Ceiling((nextRestart - now).TotalMinutes)} minute(s)."
                     };
                 }
 

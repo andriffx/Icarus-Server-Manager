@@ -173,6 +173,25 @@ prospects.
 
 - Installs or updates the dedicated server through SteamCMD.
 - Starts, stops, restarts and force-stops it from the app.
+- Enable **Try Ctrl+C on stop (Windows)** before starting the server. At launch the manager
+  requests a separate Unreal console with `-Log -NewConsole` and keeps `-stdout` for live logs.
+  A minimized log window may appear. Look for **Private Windows console verified** in the
+  manager log after startup. This verifies console access only. Stop checks again, requests
+  Ctrl+C on a private console and tries a normal window close if Ctrl+C cannot be sent.
+- **Safe shutdown** runs before Stop, automatic restarts and closing the manager with a
+  running server. Pause gameplay first. The manager waits for the active prospect JSON
+  to change, checks its timestamp, contents, world ID and binary payload twice, then
+  verifies a SHA-256 backup under `backups/SafeShutdown` beside the manager. Only then
+  does it request exit. Progress made after the verified save can still be lost.
+- Admins can use `/ReturnToLobby` in game. If the manager observes the transition and
+  a fresh save around it, that save can be verified without another autosave. A confirmed
+  empty lobby with no world loaded since launch needs no backup.
+- **Safe shutdown wait** defaults to the configured autosave interval plus 30 seconds
+  (90 seconds with one-minute saves). **Graceful shutdown max wait** applies separately
+  after the exit request. A missing or invalid save, failed backup, timeout or **Cancel wait**
+  blocks the shutdown request and pauses automatic restarts. Check the log, correct the
+  problem and retry Stop. You can enable Discord notifications for failed verification.
+  No timeout triggers a force kill. Manual **Force Kill** bypasses save protection.
 - Only one lifecycle operation can own the server at a time.
 - If a stop can't confirm the process exited, the manager keeps the handle and refuses to launch a
   replacement. Better a stuck server than two of them.
@@ -188,6 +207,8 @@ prospects.
 **Seeing what's happening**
 
 - Console with filters and presets (Minimal, Balanced, Verbose, QuietGame, Custom).
+- Console and Stats show **Last Save** (local file modification time) and **Save Status**.
+  The Console shows the countdown and a **Cancel wait** button during safe shutdown.
 - CPU, memory and uptime stats, with a chart and CSV export.
 - Last World view, plus a prospect picker for swapping the active world.
 - The **Players** tab shows live connections, used slots, local join times and session durations.
@@ -365,7 +386,7 @@ dotnet publish IcarusProspectEditor/IcarusProspectEditor.csproj -c Release -r wi
 ```
 
 Local and branch builds of Server Manager and ManagerUpdater use `ManagerVersion` in
-`Directory.Build.props` (currently `3.1.0`). The release workflow takes the version from
+`Directory.Build.props` (currently `3.1.1`). The release workflow takes the version from
 the manager tag when building a tag. The Prospect Editor uses MinVer independently.
 
 ---
@@ -387,8 +408,8 @@ version. Disable automatic checks in Manager Settings to skip startup and schedu
 wait for server operations to finish before updating.
 
 ```bash
-git tag -a manager-v3.1.0 -m "Icarus Server Manager 3.1.0"
-git push origin manager-v3.1.0
+git tag -a manager-v3.1.1 -m "Icarus Server Manager 3.1.1"
+git push origin manager-v3.1.1
 
 git tag -a editor-v3.0.0 -m "Icarus Prospect Editor 3.0.0"
 git push origin editor-v3.0.0

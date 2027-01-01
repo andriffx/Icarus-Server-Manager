@@ -115,6 +115,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           files: ${{ needs.test.outputs.package }}.zip
+          body: "See the [release notes](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md) for changes and usage guidance."
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -12,9 +12,12 @@ public partial class Form1 : Form
 {
     private void SetupTimers()
     {
-        policyTimer = new System.Windows.Forms.Timer { Interval = 10000 };
-        metricsTimer = new System.Windows.Forms.Timer { Interval = 5000 };
-        updateTimer = new System.Windows.Forms.Timer { Interval = 30000 };
+        // Stop timer callbacks before WinForms disposes the controls they update.
+        components ??= new System.ComponentModel.Container();
+        components.Add(policyTimer);
+        components.Add(metricsTimer);
+        components.Add(updateTimer);
+        components.Add(heartbeatTimer);
         policyTimer.Tick += (_, _) => EvaluatePolicies();
         metricsTimer.Tick += (_, _) => UpdateStats();
         updateTimer.Tick += (_, _) =>
@@ -68,6 +71,8 @@ public partial class Form1 : Form
                 DiscordWebhookEmbedFactory.BuildHeartbeatExtras(managerOptions, currentServerSettings, serverStarted, startTime, lastRestartReason));
     }
 
+    private bool _checkServerConsole;
+
     private async void EvaluatePolicies()
     {
         try
@@ -75,9 +80,19 @@ public partial class Form1 : Form
             // Policy evaluation must not race a start/stop/restart or an install: a crash flag that
             // is still set while a replacement is being prepared would otherwise burn the retry
             // budget on every timer tick.
-            if (_lifecycleDepth > 0 || _startInProgress || _installInProgress || _isClosing || _serverExitUnconfirmed)
+            if (_lifecycleDepth > 0 || _startInProgress || _installInProgress || _isClosing || _serverExitUnconfirmed || _saveFailure != null)
             {
                 return;
+            }
+
+            if (_checkServerConsole && serverStarted && serverProc is { } server &&
+                DateTime.Now - startTime >= TimeSpan.FromSeconds(10) && !SafeProcessHasExited(server))
+            {
+                _checkServerConsole = false;
+                if (WindowsConsoleShutdown.CheckConsole(server.Id, logger))
+                    logger.Info($"Private Windows console verified for PID {server.Id}. Ctrl+C is available.");
+                else
+                    logger.Warn("Server console unavailable at startup. Stop will retry Ctrl+C and try a normal window close if needed.");
             }
 
             var sample = metricsSampler.Sample(serverProc, startTime);
@@ -121,6 +136,7 @@ public partial class Form1 : Form
 
     private void UpdateStats()
     {
+        RefreshSaveDisplay();
         var sample = metricsSampler.Sample(serverProc, startTime);
         metricsHistory.Add(sample);
         if (metricsHistory.Count > 1000)
@@ -259,7 +275,7 @@ public partial class Form1 : Form
     /// </summary>
     private void CheckScheduledRestart()
     {
-        if (_isClosing || _serverExitUnconfirmed)
+        if (_isClosing || _serverExitUnconfirmed || _saveFailure != null)
         {
             return;
         }
@@ -541,6 +557,9 @@ public partial class Form1 : Form
     private void ApplyTheme()
     {
         themeManager.ApplyTheme(this, managerOptions.Theme);
+        // The themed buttons are taller than the designer defaults. Keep the countdown visible.
+        primaryPanel.Height = primaryPanel.Height - primaryPanel.ClientSize.Height +
+            primaryPanel.Controls.Cast<Control>().Sum(control => control.Height);
         _playersView?.ApplyPalette(managerOptions.Theme.Equals("Dark", StringComparison.OrdinalIgnoreCase));
         ApplyChartTheme();
         if (serverStarted)

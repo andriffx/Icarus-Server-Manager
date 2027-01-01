@@ -20,5 +20,6 @@ internal enum DiscordWebhookEventKind
     LevelUp,
     PlayerDeath,
     InstallPathIssue,
-    ManagerHeartbeat
+    ManagerHeartbeat,
+    SaveFailure
 }

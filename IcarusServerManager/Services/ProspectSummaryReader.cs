@@ -183,7 +183,7 @@ internal static class ProspectSummaryReader
 
         var len = (int)Math.Min(maxBytes, fi.Length);
         var buffer = new byte[len];
-        using (var fs = fi.OpenRead())
+        using (var fs = fi.Open(FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
             fs.ReadExactly(buffer);
         }

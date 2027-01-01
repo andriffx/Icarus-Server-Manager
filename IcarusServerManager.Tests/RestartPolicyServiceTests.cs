@@ -53,6 +53,19 @@ public sealed class RestartPolicyServiceTests
     }
 
     [Fact]
+    public void Interval_warning_rounds_up_and_fires_once_across_ticks()
+    {
+        var service = new RestartPolicyService();
+        var options = new ManagerOptions { IntervalRestartEnabled = true, IntervalRestartMinutes = 60, IntervalWarningMinutes = 5 };
+        var start = new DateTime(2026, 1, 1, 10, 0, 0, DateTimeKind.Utc);
+        var now = start.AddMinutes(55).AddSeconds(6);
+        var warning = service.Evaluate(options, true, start, now, false, 100, false);
+
+        Assert.Contains("5 minute", warning.Reason);
+        Assert.False(service.Evaluate(options, true, start, now.AddSeconds(10), false, 100, false).ShouldWarn);
+    }
+
+    [Fact]
     public void Evaluate_ReturnsIntervalRestart_WhenPastDue()
     {
         var service = new RestartPolicyService();

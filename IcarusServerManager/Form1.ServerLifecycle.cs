@@ -4,12 +4,14 @@ using IcarusServerManager.UI;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace IcarusServerManager;
 
 public partial class Form1 : Form
 {
+    // Icarus treats a second Ctrl+C during teardown as a forced quit.
+    private bool _ctrlCSent;
+
     private void StartProcess(bool isRestartOperation = false)
     {
         if (serverStarted)
@@ -87,19 +89,25 @@ public partial class Form1 : Form
             var gamePort = GetInt("LaunchGamePort", managerOptions.LaunchGamePort);
             var queryPort = GetInt("LaunchQueryPort", managerOptions.LaunchQueryPort);
             var logPath = GetString("LaunchLogPath", managerOptions.LaunchLogPath);
-            var args = iniService.BuildLaunchArguments(currentServerSettings, gamePort, queryPort, logPath);
+            var args = iniService.BuildLaunchArguments(currentServerSettings, gamePort, queryPort, logPath,
+                requestConsole: managerOptions.GracefulShutdownTryCtrlC);
             logger.Info($"Launch arguments: {args}");
             var procStartInfo = new ProcessStartInfo(exe, args)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                RedirectStandardInput = true,
-                // Keep a hidden, private console for Ctrl+C and redirect the log streams.
+                // A GUI executable must request its own console. Keep its window available for WM_CLOSE.
                 CreateNoWindow = !managerOptions.GracefulShutdownTryCtrlC,
-                WindowStyle = ProcessWindowStyle.Hidden
+                WindowStyle = managerOptions.GracefulShutdownTryCtrlC ? ProcessWindowStyle.Minimized : ProcessWindowStyle.Hidden
             };
 
+            var configuredWorld = currentServerSettings.LoadProspect.Trim();
+            if (configuredWorld.Length == 0 && currentServerSettings.ResumeProspect)
+                configuredWorld = currentServerSettings.LastProspectName.Trim();
+            var session = new SaveSession(
+                iniService.ResolveProspectsDirectory(GetConfiguredInstallLocation(), managerOptions.UserDirOverride, managerOptions.SavedDirSuffix),
+                configuredWorld, configuredWorld.Length != 0 || !string.IsNullOrWhiteSpace(currentServerSettings.CreateProspect));
             var proc = new Process { StartInfo = procStartInfo, EnableRaisingEvents = true };
             proc.OutputDataReceived += HandleExeOutput;
             proc.ErrorDataReceived += HandleExeOutput;
@@ -125,16 +133,23 @@ public partial class Form1 : Form
             // Own the handle only after a real process exists; a handle that never started must not
             // block a later start (its exit state is unreadable, not confirmed).
             serverProc = proc;
+            _ctrlCSent = false;
+            _saveSession = session;
+            _saveFailure = null;
+            _autosaveMinutes = Math.Clamp((int)currentServerSettings.GameSaveFrequency, 1, 120);
+            _saveResult = null;
             playerTracker.Clear();
             startTime = DateTime.Now;
             serverStarted = true;
             _serverReadyAnnounced = 0;
+            _checkServerConsole = managerOptions.GracefulShutdownTryCtrlC;
             crashDetected = false;
             _serverExitUnconfirmed = false;
             _lastStartUtc = DateTime.UtcNow;
             RefreshLivePlayers();
             proc.BeginOutputReadLine();
             proc.BeginErrorReadLine();
+            RefreshSaveDisplay();
             UpdateStatus("Starting...");
             startServerButton.BackColor = Color.Green;
             ChangeStartButton("Stop Server");
@@ -227,6 +242,7 @@ public partial class Form1 : Form
     /// <summary>Single place that renders the "no server process" state so every exit path matches.</summary>
     private void ApplyIdleLifecycleUi()
     {
+        RefreshSaveDisplay();
         RefreshLivePlayers();
         UpdateStatus("Idle");
         startServerButton.BackColor = Color.Maroon;
@@ -290,6 +306,7 @@ public partial class Form1 : Form
         }
 
         var wasRunning = serverStarted;
+        _saveWait?.Cancel();
         var wasPendingStop = _serverExitUnconfirmed;
         lock (_serverProcDisposeLock)
         {
@@ -342,13 +359,21 @@ public partial class Form1 : Form
         var proc = serverProc;
         try
         {
-            logger.Info("Stopping server...");
+            if (_ctrlCSent && !SafeProcessHasExited(proc))
+            {
+                logger.Warn("Ctrl+C already sent. Waiting for exit without sending a second interrupt.");
+                UpdateStatus("Shutdown pending — a second Ctrl+C could force quit");
+                return false;
+            }
+            if (!SafeProcessHasExited(proc) && !await VerifyBeforeShutdownAsync(proc))
+                return false;
+
             var waitSeconds = Math.Clamp(managerOptions.GracefulShutdownWaitSeconds, 10, 900);
-            UpdateStatus("Stopping — waiting for server to save and exit");
+            UpdateStatus("Stopping — waiting for server exit");
             var exited = await ServerShutdown.RequestAsync(
                 proc, TimeSpan.FromSeconds(waitSeconds),
                 managerOptions.GracefulShutdownTryCtrlC
-                    ? pid => WindowsConsoleShutdown.TrySendCtrlC(pid, logger)
+                    ? pid => _ctrlCSent = WindowsConsoleShutdown.TrySendCtrlC(pid, logger)
                     : null,
                 logger);
 
@@ -665,6 +690,7 @@ public partial class Form1 : Form
                 DiscordWebhookEmbedFactory.TruncateDescription(reason, managerOptions),
                 DiscordWebhookEmbedFactory.BuildOperationalExtras(managerOptions, currentServerSettings)).ConfigureAwait(true);
             var stopped = await StopProcessAsync(isRestartOperation: true).ConfigureAwait(true);
+            if (!stopped && _saveFailure != null) return;
             var blockReason = "Graceful shutdown did not complete. The server was not force killed.";
             if (!stopped || !ReleaseExitedProcessOrBlockStart(out blockReason))
             {
@@ -800,7 +826,7 @@ public partial class Form1 : Form
         if (interactiveClose)
         {
             var confirm = MessageBox.Show(
-                "Stop the server gracefully and close the manager?\n\nIf the server does not exit, the manager will stay open.",
+                "Wait for a verified world save and backup before closing?\n\nIf verification or shutdown fails, the manager will stay open.",
                 "Server is running",
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
@@ -855,6 +881,7 @@ public partial class Form1 : Form
         {
             // Late output from a previous run cannot repopulate the current roster.
             if (!ReferenceEquals(sender, serverProc) || !serverStarted) return;
+            _saveSession?.Observe(line);
             playerLine = playerTracker.ProcessLogLine(line);
         }
         switch (playerLine.Kind)

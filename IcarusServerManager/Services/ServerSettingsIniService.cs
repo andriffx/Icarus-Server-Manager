@@ -156,7 +156,8 @@ internal sealed class ServerSettingsIniService
         return result;
     }
 
-    public string BuildLaunchArguments(DedicatedServerSettingsModel model, int gamePort, int queryPort, string? logPath = null)
+    public string BuildLaunchArguments(DedicatedServerSettingsModel model, int gamePort, int queryPort,
+        string? logPath = null, bool requestConsole = true)
     {
         var args = new List<string>
         {
@@ -165,6 +166,14 @@ internal sealed class ServerSettingsIniService
             $"-Port={gamePort}",
             $"-QueryPort={queryPort}"
         };
+
+        // -stdout redirects logs. The standalone -Log switch requests Unreal's own console,
+        // independently of -Log=<filename> below.
+        if (requestConsole)
+        {
+            args.Add("-Log");
+            args.Add("-NewConsole");
+        }
 
         if (!string.IsNullOrWhiteSpace(model.SteamServerName))
         {

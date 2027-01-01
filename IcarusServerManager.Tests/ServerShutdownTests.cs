@@ -8,21 +8,30 @@ public sealed class ServerShutdownTests : IDisposable
 {
     private readonly DirectoryInfo _folder = Directory.CreateTempSubdirectory();
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Stdin_fallback_leaves_time_to_finish_saving_even_with_short_timeout(bool signalAccepted)
+    [Fact]
+    public async Task Missing_console_requests_normal_window_close_and_waits_for_save()
     {
         using var child = await StartChildAsync(
-            "if ([Console]::ReadLine() -ne 'quit') { exit 2 }; " +
-            "Start-Sleep -Milliseconds 300; [Console]::WriteLine('saved')");
-
-        var exited = await ServerShutdown.RequestAsync(child, TimeSpan.FromSeconds(3),
-            _ => signalAccepted, new Logger(_folder.FullName));
-
-        Assert.True(exited);
-        Assert.Equal("saved", await child.StandardOutput.ReadLineAsync());
-        Assert.Equal(0, child.ExitCode);
+            "Add-Type -AssemblyName System.Windows.Forms; " +
+            "$form = New-Object System.Windows.Forms.Form; $form.StartPosition='Manual'; " +
+            "$form.Left=-10000; $form.Top=-10000; $form.Opacity=0; " +
+            "$form.Add_Shown({[Console]::WriteLine('window ready')}); " +
+            "$form.Add_FormClosing({ Start-Sleep -Milliseconds 250; [Console]::WriteLine('saved') }); " +
+            "[System.Windows.Forms.Application]::Run($form)");
+        try
+        {
+            Assert.Equal("window ready", await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15)));
+            Assert.NotEqual(IntPtr.Zero, child.MainWindowHandle);
+            Assert.True(await ServerShutdown.RequestAsync(child, TimeSpan.FromSeconds(4),
+                _ => false, new Logger(_folder.FullName)));
+            Assert.Equal("saved", await child.StandardOutput.ReadLineAsync());
+            Assert.Equal(0, child.ExitCode);
+        }
+        finally
+        {
+            if (!child.HasExited) child.Kill();
+            await child.WaitForExitAsync();
+        }
     }
 
     [Fact]

@@ -36,9 +36,9 @@ public partial class Form1 : Form
 
     private ManagerOptions managerOptions = new();
     private DedicatedServerSettingsModel currentServerSettings = new();
-    private System.Windows.Forms.Timer policyTimer = new();
-    private System.Windows.Forms.Timer metricsTimer = new();
-    private System.Windows.Forms.Timer updateTimer = new();
+    private readonly System.Windows.Forms.Timer policyTimer = new() { Interval = 10000 };
+    private readonly System.Windows.Forms.Timer metricsTimer = new() { Interval = 5000 };
+    private readonly System.Windows.Forms.Timer updateTimer = new() { Interval = 30000 };
     private readonly System.Windows.Forms.Timer heartbeatTimer = new() { Interval = 60_000 };
     private bool _discordPolicyWarningActive;
     private const string ReadyForPlayersLogMarker = "IcarusOSSLog: Error: OnResUserTicket : No player found";
