@@ -2,7 +2,7 @@
 
   <!-- Local and branch builds share the manager version. Release tags override it in CI. -->
   <PropertyGroup Condition="'$(MSBuildProjectName)' == 'IcarusServerManager' Or '$(MSBuildProjectName)' == 'ManagerUpdater'">
-    <ManagerVersion Condition="'$(ManagerVersion)' == ''">3.1.1</ManagerVersion>
+    <ManagerVersion Condition="'$(ManagerVersion)' == ''">3.1.2</ManagerVersion>
     <Version>$(ManagerVersion)</Version>
     <AssemblyVersion>$(ManagerVersion).0</AssemblyVersion>
     <FileVersion>$(ManagerVersion).0</FileVersion>

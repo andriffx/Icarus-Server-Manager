@@ -171,7 +171,13 @@ prospects.
 
 **Installing and running**
 
-- Installs or updates the dedicated server through SteamCMD.
+- Stop the managed server before clicking **Install/Update Server**. The manager backs up
+  existing prospect JSON files and their `.json.backup*` rotations to `backups/PreUpdate`
+  next to the manager. Each ZIP is checked against the originals with SHA-256. A backup
+  error cancels the update. A fresh install without worlds needs no backup.
+- SteamCMD gets the install folder before login. The manager retries failed update jobs
+  after 5 and 10 seconds, with a 30-minute limit across all attempts. Known disk and
+  permission errors stop retries. Check Console and `steamcmd/logs/content_log.txt` for details.
 - Starts, stops, restarts and force-stops it from the app.
 - Enable **Try Ctrl+C on stop (Windows)** before starting the server. At launch the manager
   requests a separate Unreal console with `-Log -NewConsole` and keeps `-stdout` for live logs.
@@ -386,7 +392,7 @@ dotnet publish IcarusProspectEditor/IcarusProspectEditor.csproj -c Release -r wi
 ```
 
 Local and branch builds of Server Manager and ManagerUpdater use `ManagerVersion` in
-`Directory.Build.props` (currently `3.1.1`). The release workflow takes the version from
+`Directory.Build.props` (currently `3.1.2`). The release workflow takes the version from
 the manager tag when building a tag. The Prospect Editor uses MinVer independently.
 
 ---
@@ -408,8 +414,8 @@ version. Disable automatic checks in Manager Settings to skip startup and schedu
 wait for server operations to finish before updating.
 
 ```bash
-git tag -a manager-v3.1.1 -m "Icarus Server Manager 3.1.1"
-git push origin manager-v3.1.1
+git tag -a manager-v3.1.2 -m "Icarus Server Manager 3.1.2"
+git push origin manager-v3.1.2
 
 git tag -a editor-v3.0.0 -m "Icarus Prospect Editor 3.0.0"
 git push origin editor-v3.0.0

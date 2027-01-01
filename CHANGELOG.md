@@ -1,5 +1,12 @@
 # Changelog
 
+## Server Manager 3.1.2
+
+- Fixed Install/Update Server by setting the SteamCMD directory before anonymous login and passing each argument separately. Paths containing spaces or ending in a backslash are supported.
+- Stop the managed server before updating. Existing worlds and their backup rotations are archived under `backups/PreUpdate`. The manager verifies the ZIP contents against the originals and cancels the update if the backup fails.
+- SteamCMD can retry twice, after 5 and 10 seconds. The manager skips retries for recognized disk space, access and configuration errors. The failure dialog includes the error, exit code and SteamCMD log location for failed jobs.
+- Updates require SteamCMD to confirm app 2089300, a clean exit and the server executable in the selected folder.
+
 ## Server Manager 3.1.1
 
 - Stop, restart and closing the manager now wait for a fresh, stable world save and verify a backup under `backups/SafeShutdown` before requesting exit. A recent save from an observed `/ReturnToLobby` transition can also qualify.

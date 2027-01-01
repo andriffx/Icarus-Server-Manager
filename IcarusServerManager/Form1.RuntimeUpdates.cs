@@ -685,6 +685,11 @@ public partial class Form1 : Form
 
     private void ApplyServerInstallPath(string folder)
     {
+        if (_installInProgress || _installerExitUnconfirmed)
+        {
+            UpdateStatus("Wait for SteamCMD to exit before changing the install folder");
+            return;
+        }
         if (string.IsNullOrWhiteSpace(folder))
         {
             return;
@@ -835,6 +840,8 @@ public partial class Form1 : Form
     /// </summary>
     private void RefreshInstallerState()
     {
+        // An active attempt owns its handle until it has collected the exit code and output.
+        if (_installInProgress) return;
         var installer = _installerProc;
         if (installer is null || !SafeProcessHasExited(installer))
         {
@@ -936,6 +943,40 @@ public partial class Form1 : Form
             MessageBoxIcon.Warning);
     }
 
+    private async Task<int> RunInstallerAsync(ProcessStartInfo info, SteamCmdUpdate output, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var installer = new Process { StartInfo = info, EnableRaisingEvents = true };
+        void LogLine(string? line, bool stderr)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return;
+            output.Observe(line);
+            if (stderr) logger.Warn($"SteamCMD: {line}");
+            else logger.Info($"SteamCMD: {line}");
+        }
+        installer.OutputDataReceived += (_, e) => LogLine(e.Data, false);
+        installer.ErrorDataReceived += (_, e) => LogLine(e.Data, true);
+        installer.Exited += (_, _) => OnInstallerExited(installer);
+        try
+        {
+            installer.Start();
+        }
+        catch
+        {
+            TryDisposeUnstartedProcess(installer);
+            throw;
+        }
+
+        _installerProc = installer;
+        _installerExitUnconfirmed = true;
+        installer.BeginOutputReadLine();
+        installer.BeginErrorReadLine();
+        await installer.WaitForExitAsync(token);
+        var code = installer.ExitCode;
+        ReleaseInstallerProcess(installer);
+        return code;
+    }
+
     private async void installServerButton_Click(object sender, EventArgs e)
     {
         if (_isClosing)
@@ -949,6 +990,13 @@ public partial class Form1 : Form
         {
             logger.Warn("Install ignored: an install/update is already running.");
             UpdateStatus("Install already in progress");
+            return;
+        }
+
+        if (serverStarted || (serverProc != null && !SafeProcessHasExited(serverProc)))
+        {
+            logger.Warn("Install blocked. Stop the server and wait for exit before updating.");
+            UpdateStatus("Stop the server before updating");
             return;
         }
 
@@ -986,79 +1034,75 @@ public partial class Form1 : Form
         installServerButton.Enabled = false;
         try
         {
-            UpdateStatus("Installing...");
-            var steamcmd = Path.Combine(Environment.CurrentDirectory, "steamcmd", "steamcmd.exe");
-            if (!File.Exists(steamcmd))
-            {
-                throw new FileNotFoundException("SteamCMD was not found next to the manager.", steamcmd);
-            }
+            var info = SteamCmdUpdate.StartInfo(AppContext.BaseDirectory, installDir);
+            if (!File.Exists(info.FileName))
+                throw new FileNotFoundException($"SteamCMD not found at {info.FileName}.");
 
-            var args = $"/b /w /high +login anonymous +force_install_dir \"{installDir}\" +app_update 2089300 validate +quit";
-            var procStartInfo = new ProcessStartInfo(steamcmd, args)
+            UpdateStatus("Verifying pre-update world backup…");
+            var backups = Path.Combine(AppContext.BaseDirectory, "backups", "PreUpdate");
+            var directories = new[]
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
+                iniService.ResolveProspectsDirectory(installDir, managerOptions.UserDirOverride, managerOptions.SavedDirSuffix),
+                iniService.ResolveProspectsDirectory(installDir, null, null)
             };
-
-            var installer = new Process { StartInfo = procStartInfo, EnableRaisingEvents = true };
-            installer.OutputDataReceived += (_, log) =>
+            foreach (var directory in directories.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                if (!string.IsNullOrWhiteSpace(log.Data))
+                try
                 {
-                    logger.Info($"SteamCMD: {log.Data}");
+                    var backup = await Task.Run(() => SteamCmdUpdate.Backup(directory, backups));
+                    logger.Info(backup == null ? $"No world saves found in {directory}." :
+                        $"Pre-update backup verified for {directory}: {backup}");
                 }
-            };
-            installer.ErrorDataReceived += (_, log) =>
-            {
-                if (!string.IsNullOrWhiteSpace(log.Data))
+                catch (Exception ex)
                 {
-                    logger.Warn($"SteamCMD: {log.Data}");
+                    FailInstall($"World backup failed for {directory}. SteamCMD was not started.\n{ex.Message}");
+                    return;
                 }
-            };
-            installer.Exited += (_, _) => OnInstallerExited(installer);
-
-            try
-            {
-                installer.Start();
             }
-            catch
-            {
-                TryDisposeUnstartedProcess(installer);
-                throw;
-            }
-
-            // Own the handle only after a real installer exists; from here on it is retained until
-            // exit is confirmed, including on timeout.
-            _installerProc = installer;
-            installer.BeginOutputReadLine();
-            installer.BeginErrorReadLine();
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(30));
-            try
+            for (var attempt = 1; ; attempt++)
             {
-                await installer.WaitForExitAsync(timeout.Token).ConfigureAwait(true);
-            }
-            catch (OperationCanceledException)
-            {
-                await HandleTimedOutInstallerAsync(installer).ConfigureAwait(true);
-                return;
-            }
+                var progress = $"SteamCMD attempt {attempt}/{SteamCmdUpdate.MaxAttempts}";
+                UpdateStatus(progress);
+                logger.Info($"{progress} — updating app 2089300 in {installDir}");
+                var output = new SteamCmdUpdate();
+                int code;
+                try
+                {
+                    code = await RunInstallerAsync(info, output, timeout.Token);
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                {
+                    if (_installerProc != null)
+                        await HandleTimedOutInstallerAsync(_installerProc);
+                    else
+                        FailInstall("SteamCMD timed out before another attempt could start.");
+                    return;
+                }
 
-            var exitCode = installer.ExitCode;
-            ReleaseInstallerProcess(installer);
+                var error = output.Failure(code, expectedExe);
+                if (error == null) break;
 
-            if (exitCode != 0)
-            {
-                FailInstall($"SteamCMD exited with code {exitCode}.");
-                return;
-            }
+                var delay = TimeSpan.FromSeconds(attempt * 5);
+                if (!output.CanRetry(attempt))
+                {
+                    var log = Path.Combine(info.WorkingDirectory, "logs", "content_log.txt");
+                    FailInstall($"{progress} failed. {error}\n\nCheck the install folder, free disk space and write permissions.\nSteamCMD log: {log}");
+                    return;
+                }
 
-            if (!File.Exists(expectedExe))
-            {
-                FailInstall($"SteamCMD reported success, but the server executable is not present at {expectedExe}.");
-                return;
+                logger.Warn($"{progress} failed. {error} Retrying in {delay.TotalSeconds}s.");
+                UpdateStatus($"SteamCMD retry in {delay.TotalSeconds}s");
+                try
+                {
+                    await Task.Delay(delay, timeout.Token);
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+                {
+                    FailInstall($"SteamCMD timed out while waiting to retry. {error}");
+                    return;
+                }
             }
 
             PostDiscordWebhook(
@@ -1073,18 +1117,12 @@ public partial class Form1 : Form
         }
         catch (Exception ex)
         {
-            logger.Error("Install/update failed.", ex);
-            PostDiscordWebhook(
-                DiscordWebhookEventKind.SteamCmdFinished,
-                "SteamCMD install/update failed",
-                DiscordWebhookEmbedFactory.TruncateDescription(ex.ToString(), managerOptions),
-                DiscordWebhookEmbedFactory.BuildDiagnosticExtras(managerOptions, currentServerSettings));
-            UpdateStatus("Install failed — see log");
-            MessageBox.Show(this, "Install/update failed. See logs for details.", "Install/update", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            FailInstall(ex.Message);
         }
         finally
         {
             _installInProgress = false;
+            RefreshInstallerState();
 
             // A retained installer keeps the control disabled, so the user cannot launch a second
             // SteamCMD while the first may still be running.
@@ -1093,8 +1131,7 @@ public partial class Form1 : Form
     }
 
     /// <summary>
-    /// A failed install must not look ready. Start stays disabled until a later check proves the
-    /// executable exists; the operation is retryable because the button is re-enabled.
+    /// A failed new install must not enable Start. A previous installation may still exist.
     /// </summary>
     private void FailInstall(string reason)
     {
@@ -1112,7 +1149,7 @@ public partial class Form1 : Form
         }
 
         UpdateStatus("Install failed — see log");
-        MessageBox.Show(this, $"Install/update failed.\n\n{reason}\n\nThe server is not marked ready to start.", "Install/update", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        MessageBox.Show(this, $"Install/update failed.\n\n{reason}", "Install/update", MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 
 }
