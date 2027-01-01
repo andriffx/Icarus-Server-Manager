@@ -17,7 +17,7 @@ the boring parts for me.
 They're free, they're what my group uses, and 3.0 is the version I'm happiest with so far.
 
 <!-- MANAGER_RELEASE_BLOCK -->
-**Latest Server Manager release:** [manager-v3.1.0](https://github.com/andriffx/Icarus-Server-Manager/releases/tag/manager-v3.1.0) — on that page, download **IcarusServerManager-manager-v3.1.0-win-x64.zip** from **Assets** (Windows; requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)).
+**Latest Server Manager release:** [manager-v3.1.1](https://github.com/andriffx/Icarus-Server-Manager/releases/tag/manager-v3.1.1) — on that page, download **IcarusServerManager-manager-v3.1.1-win-x64.zip** from **Assets** (Windows; requires [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)).
 <!-- /MANAGER_RELEASE_BLOCK -->
 
 <!-- EDITOR_RELEASE_BLOCK -->
